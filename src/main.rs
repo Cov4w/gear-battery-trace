@@ -60,8 +60,13 @@ enum WindowAction {
 }
 
 /// 공통 도넛 게이지 카드 UI 렌더링 (상주 모드 & --popup 모드 공용)
-/// 상단에 마우스를 올리면 종료(×) / 최소화(−) 버튼을 표시
-fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) -> WindowAction {
+/// - 상단에 마우스를 올리면 OS 스타일에 맞는 종료(×) / 최소화(−) 버튼 표시
+/// - 종료 버튼 클릭 시 확인 오버레이를 한 번 거쳐 최종 종료
+fn render_battery_card(
+    ui: &mut egui::Ui,
+    devices: &[DeviceBattery],
+    confirm_quit: &mut bool,
+) -> WindowAction {
     let mut action = WindowAction::None;
 
     let panel_frame = egui::Frame::central_panel(ui.style())
@@ -73,6 +78,12 @@ fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) -> WindowAc
         .frame(panel_frame)
         .show(ui, |ui| {
             let card_rect = ui.max_rect();
+
+            if *confirm_quit {
+                action = draw_quit_confirm_overlay(ui, card_rect, confirm_quit);
+                return;
+            }
+
             let top_hover_zone = egui::Rect::from_min_size(
                 card_rect.min,
                 egui::vec2(card_rect.width(), 36.0),
@@ -86,7 +97,10 @@ fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) -> WindowAc
             let mut over_control = false;
             if show_controls {
                 let (btn_action, hovered) = draw_top_window_controls(ui, card_rect);
-                action = btn_action;
+                match btn_action {
+                    WindowAction::QuitApp => *confirm_quit = true,
+                    other => action = other,
+                }
                 over_control = hovered;
             }
 
@@ -127,7 +141,92 @@ fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) -> WindowAc
     action
 }
 
-/// 카드 좌상단 호버 컨트롤 버튼(종료 × / 최소화 −) 렌더링
+/// 종료 버튼 클릭 시 한 번 더 확인하는 카드 내 오버레이 다이얼로그
+fn draw_quit_confirm_overlay(
+    ui: &mut egui::Ui,
+    card_rect: egui::Rect,
+    confirm_quit: &mut bool,
+) -> WindowAction {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *confirm_quit = false;
+        return WindowAction::None;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        *confirm_quit = false;
+        return WindowAction::QuitApp;
+    }
+
+    let mut action = WindowAction::None;
+    ui.painter().rect_filled(
+        card_rect,
+        16.0,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 20, 220),
+    );
+
+    let dialog_size = egui::vec2(196.0, 112.0);
+    let dialog_rect = egui::Rect::from_center_size(card_rect.center(), dialog_size);
+    ui.painter().rect(
+        dialog_rect,
+        12.0,
+        egui::Color32::from_rgb(22, 27, 34),
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 64, 74)),
+        egui::StrokeKind::Inside,
+    );
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(dialog_rect.shrink(12.0)), |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Quit app?")
+                    .size(15.0)
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Background tracking will stop.")
+                    .size(11.0)
+                    .color(egui::Color32::from_rgb(139, 148, 158)),
+            );
+            ui.add_space(14.0);
+
+            ui.columns(2, |cols| {
+                cols[0].vertical_centered_justified(|ui| {
+                    let cancel_btn = egui::Button::new(
+                        egui::RichText::new("Cancel")
+                            .size(12.5)
+                            .color(egui::Color32::from_rgb(220, 226, 234)),
+                    )
+                    .fill(egui::Color32::from_rgb(38, 45, 56))
+                    .corner_radius(6.0);
+                    if ui.add_sized([74.0, 26.0], cancel_btn).clicked() {
+                        *confirm_quit = false;
+                    }
+                });
+
+                cols[1].vertical_centered_justified(|ui| {
+                    let quit_btn = egui::Button::new(
+                        egui::RichText::new("Quit")
+                            .size(12.5)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(218, 54, 51))
+                    .corner_radius(6.0);
+                    if ui.add_sized([74.0, 26.0], quit_btn).clicked() {
+                        *confirm_quit = false;
+                        action = WindowAction::QuitApp;
+                    }
+                });
+            });
+        });
+    });
+
+    action
+}
+
+/// 실행 환경(macOS / Windows)에 맞는 상단 호버 컨트롤 버튼 렌더링
+#[cfg(target_os = "macos")]
 fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (WindowAction, bool) {
     let radius = 6.5_f32;
     let close_center = egui::pos2(card_rect.left() + 18.0, card_rect.top() + 16.0);
@@ -142,19 +241,19 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
             ui.scope_id().with("win_close_btn"),
             egui::Sense::click(),
         )
-        .on_hover_text("종료");
+        .on_hover_text("Quit");
     let min_resp = ui
         .interact(
             min_rect,
             ui.scope_id().with("win_min_btn"),
             egui::Sense::click(),
         )
-        .on_hover_text("최소화 (절전 모드)");
+        .on_hover_text("Minimize (Sleep)");
 
     let painter = ui.painter();
     let icon_color = egui::Color32::from_rgb(45, 20, 18);
 
-    // 1. 종료 버튼 (코랄 레드)
+    // 1. 종료 버튼 (macOS 빨강 신호등)
     let close_fill = if close_resp.hovered() {
         egui::Color32::from_rgb(255, 110, 102)
     } else {
@@ -180,7 +279,7 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
         );
     }
 
-    // 2. 최소화 버튼 (앰버 옐로우)
+    // 2. 최소화 버튼 (macOS 노랑 신호등)
     let min_fill = if min_resp.hovered() {
         egui::Color32::from_rgb(255, 204, 72)
     } else {
@@ -198,6 +297,97 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
             stroke,
         );
     }
+
+    let hovered = close_resp.hovered() || min_resp.hovered();
+    let action = if close_resp.clicked() {
+        WindowAction::QuitApp
+    } else if min_resp.clicked() {
+        WindowAction::MinimizeToTray
+    } else {
+        WindowAction::None
+    };
+
+    (action, hovered)
+}
+
+/// Windows / 기타 OS 스타일 우상단 캡션 버튼([ — ][ × ]) 렌더링
+#[cfg(not(target_os = "macos"))]
+fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (WindowAction, bool) {
+    let btn_w = 34.0_f32;
+    let btn_h = 26.0_f32;
+    let top_y = card_rect.top() + 4.0;
+    let right_x = card_rect.right() - 4.0;
+
+    let close_rect = egui::Rect::from_min_size(
+        egui::pos2(right_x - btn_w, top_y),
+        egui::vec2(btn_w, btn_h),
+    );
+    let min_rect = egui::Rect::from_min_size(
+        egui::pos2(right_x - btn_w * 2.0 - 2.0, top_y),
+        egui::vec2(btn_w, btn_h),
+    );
+
+    let min_resp = ui
+        .interact(
+            min_rect,
+            ui.scope_id().with("win_min_btn"),
+            egui::Sense::click(),
+        )
+        .on_hover_text("Minimize (Sleep)");
+    let close_resp = ui
+        .interact(
+            close_rect,
+            ui.scope_id().with("win_close_btn"),
+            egui::Sense::click(),
+        )
+        .on_hover_text("Quit");
+
+    let painter = ui.painter();
+
+    // 1. 최소화 버튼 (Windows 스타일)
+    let min_bg = if min_resp.hovered() {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+    };
+    painter.rect_filled(min_rect, 6.0, min_bg);
+    let mc = min_rect.center();
+    painter.line_segment(
+        [egui::pos2(mc.x - 5.0, mc.y), egui::pos2(mc.x + 5.0, mc.y)],
+        egui::Stroke::new(1.3, egui::Color32::from_rgb(215, 222, 232)),
+    );
+
+    // 2. 종료 버튼 (Windows 스타일: 호버 시 크림슨 레드)
+    let close_bg = if close_resp.hovered() {
+        egui::Color32::from_rgb(196, 43, 28)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+    };
+    painter.rect_filled(close_rect, 6.0, close_bg);
+    let cc = close_rect.center();
+    let d = 4.5;
+    let close_stroke = egui::Stroke::new(
+        1.3,
+        if close_resp.hovered() {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::from_rgb(215, 222, 232)
+        },
+    );
+    painter.line_segment(
+        [
+            egui::pos2(cc.x - d, cc.y - d),
+            egui::pos2(cc.x + d, cc.y + d),
+        ],
+        close_stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(cc.x + d, cc.y - d),
+            egui::pos2(cc.x - d, cc.y + d),
+        ],
+        close_stroke,
+    );
 
     let hovered = close_resp.hovered() || min_resp.hovered();
     let action = if close_resp.clicked() {
@@ -278,6 +468,7 @@ struct ResidentApp {
     visible: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
     pending_threshold_sync: Arc<Mutex<Option<u8>>>,
+    confirm_quit: bool,
     last_window_size: egui::Vec2,
 }
 
@@ -293,7 +484,7 @@ impl eframe::App for ResidentApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
 
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !self.confirm_quit && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.visible.store(false, Ordering::Relaxed);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -322,7 +513,7 @@ impl eframe::App for ResidentApp {
             }
         }
 
-        match render_battery_card(ui, &self.devices) {
+        match render_battery_card(ui, &self.devices, &mut self.confirm_quit) {
             WindowAction::MinimizeToTray => {
                 self.visible.store(false, Ordering::Relaxed);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -431,6 +622,7 @@ fn run_resident_app(initial_config: AppConfig) -> eframe::Result {
                 visible,
                 quitting,
                 pending_threshold_sync,
+                confirm_quit: false,
                 last_window_size: initial_size,
             }))
         }),
@@ -637,6 +829,7 @@ struct PopupApp {
     state_path: PathBuf,
     devices: Vec<DeviceBattery>,
     last_refresh: Instant,
+    confirm_quit: bool,
     last_window_size: egui::Vec2,
 }
 
@@ -646,7 +839,7 @@ impl eframe::App for PopupApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !self.confirm_quit && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -667,7 +860,7 @@ impl eframe::App for PopupApp {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
-        match render_battery_card(ui, &self.devices) {
+        match render_battery_card(ui, &self.devices, &mut self.confirm_quit) {
             WindowAction::MinimizeToTray => {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -704,6 +897,7 @@ fn run_popup_window(state_path: PathBuf) -> eframe::Result {
                 state_path,
                 devices: initial_devices,
                 last_refresh: Instant::now(),
+                confirm_quit: false,
                 last_window_size: initial_size,
             }))
         }),
