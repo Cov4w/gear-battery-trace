@@ -6,19 +6,20 @@
 
 ## 주요 기능
 
-- **시스템 트레이 / 메뉴바 상주**: 평소에는 백그라운드에 조용히 상주하며, 아이콘 클릭 시에만 도넛 게이지 팝업 카드를 토글합니다.
-- **270° 오픈형 도넛 게이지 UI**: `egui` Painter 기반의 타이틀바 없는 다크 카드 UI (드래그 이동, `ESC` 숨김).
-- **백그라운드 주기 폴링 & 자동 재연결**: `std::thread` + `mpsc` 채널로 5초마다 배터리를 조회하며, 마우스 절전/동글 재연결 시 자동으로 복구합니다.
-- **저전력 OS 알림 (히스테리시스)**: 20% 이하 도달 시 OS 알림을 1회 발송하고, 30% 이상으로 회복되기 전까지 중복 알림을 방지합니다.
-- **크로스플랫폼 지원**: macOS(메뉴바 템플릿 아이콘 & 잔량 표시) 및 Windows 10/11(작업표시줄 트레이 & 고정 GUID) 지원.
+- **로지텍 범용 HID++ 2.0 & 다중 기기 자동 탐지**: 단일 수신기·PID에 묶이지 않고 Logitech VID(`0x046D`)의 모든 HID++ 2.0 기기(USB 유선·블루투스 직결 및 LIGHTSPEED / Unifying / Bolt 수신기 슬롯)를 자동 스캔합니다.
+- **Logitech G HUB 동시 실행 안정화**: 요청 전 입력 버퍼 플러시, `SW_ID` 순환(`0x0B`~`0x0F`), 비정상 응답 필터링 및 재시도로 G HUB와 함께 실행해도 안정적으로 동작합니다.
+- **270° 오픈형 도넛 게이지 다중 카드 UI**: 연결된 기기 수에 맞춰 최대 3열 그리드로 배치되며, 상단 호버 시 OS 스타일(macOS 신호등 / Windows 캡션 버튼) 최소화·종료 컨트롤과 종료 확인 오버레이를 제공합니다.
+- **저메모리 모드 (팝업 프로세스 분리)**: 평소 백그라운드에서는 GUI/GPU 컨텍스트 없이 `winit` 최소 이벤트 루프·트레이·폴러만 상주하고, 아이콘 클릭 시에만 `--popup` 서브프로세스를 띄워 닫을 때 GPU 메모리를 즉시 반환합니다.
+- **저전력 OS 알림 (히스테리시스 & 설정 저장)**: 트레이 우클릭 메뉴에서 알림 기준(`끄기` / `10%`~`50%`, 기본 `20%`)과 저메모리 모드를 변경·영구 저장할 수 있으며, 기준 `+10%` 이상 회복 전까지 기기별 중복 알림을 방지합니다.
+- **크로스플랫폼 지원**: macOS(메뉴바 템플릿 아이콘 & 잔량 요약 표시) 및 Windows 10/11(작업표시줄 트레이 & 고정 GUID) 지원.
 
 ---
 
 ## 현재 지원 기기
 
-| 브랜드 | 모델 / 수신기 | VID / PID | 프로토콜 |
+| 브랜드 | 연결 방식 / 수신기 | VID | 프로토콜 (자동 감지) |
 | --- | --- | --- | --- |
-| Logitech | LIGHTSPEED Receiver | `0x046D` / `0xC53F` | HID++ 4.2 (`BatteryStatus 0x1000`) |
+| Logitech | LIGHTSPEED / Unifying / Bolt 수신기 (`0x01`~`0x06`), 유선·Bluetooth 직결 (`0xFF`) | `0x046D` | HID++ 2.0 (`0x1004` Unified Battery, `0x1000` Battery Status, `0x1001` Battery Voltage) |
 
 > 추후 Razer, Pulsar 등 멀티 브랜드 자동 탐지로 확장할 예정입니다.
 
@@ -49,10 +50,10 @@ cargo run
 ### 릴리즈 빌드 및 테스트
 
 ```bash
-# 최적화된 릴리즈 빌드 (Windows에서는 콘솔 창 자동 숨김)
+# 크기·속도 최적화된 릴리즈 빌드 (Windows에서는 콘솔 창 자동 숨김)
 cargo build --release
 
-# 단위 테스트 실행 (히스테리시스 로직 검증)
+# 단위 테스트 실행 (HID++ 파싱, 히스테리시스, 설정/상태 직렬화, UI/트레이 포매팅 등)
 cargo test
 
 # 실제 OS 알림 수동 테스트
@@ -66,10 +67,16 @@ cargo test -- --ignored --nocapture
 | 동작 | 결과 |
 | --- | --- |
 | 트레이 / 메뉴바 아이콘 **좌클릭** | 배터리 팝업 카드 열기 / 숨기기 토글 |
-| 트레이 / 메뉴바 아이콘 **우클릭** | 컨텍스트 메뉴 (`열기 / 숨기기`, `종료`) |
+| 트레이 / 메뉴바 아이콘 **우클릭** | 컨텍스트 메뉴 (`열기 / 숨기기`, `설정 → 저메모리 모드 / 저전력 알림 기준`, `종료`) |
 | 팝업 카드 **드래그** | 창 위치 이동 |
-| `ESC` (또는 `Cmd+W` / `Alt+F4`) | 팝업 창만 숨기기 (백그라운드 폴링 유지) |
+| 팝업 카드 상단 **호버 → 최소화(`−`)** 또는 `ESC` | 팝업 창만 숨기기 / 닫기 (백그라운드 폴링 유지) |
+| 팝업 카드 상단 **호버 → 종료(`×`)** | 확인 오버레이(`Cancel` / `Quit`, `ESC` 취소 · `Enter` 확인) 후 앱 완전 종료 |
 | 트레이 메뉴 → **종료** | 앱 완전 종료 |
+
+### 설정 파일 경로
+
+- **macOS / Linux**: `~/.config/gear-battery-trace/config.txt`
+- **Windows**: `%APPDATA%\gear-battery-trace\config.txt`
 
 ---
 
@@ -77,26 +84,32 @@ cargo test -- --ignored --nocapture
 
 ```text
 gear-battery-trace/
-├── Cargo.toml            # 의존성 및 패키지 설정 (eframe, hidapi, notify-rust, tray-icon)
+├── Cargo.toml            # 의존성 및 릴리즈 최적화 설정 (eframe, hidapi, notify-rust, tray-icon, winit)
+├── CHANGELOG.md          # 기능 추가·성능 최적화·버그 수정 이력
 ├── rust-toolchain.toml   # Rust stable 툴체인 고정
 ├── scripts/
 │   ├── setup.sh          # macOS / Linux 원클릭 의존성 설치 스크립트
 │   └── setup.ps1         # Windows 10/11 원클릭 의존성 설치 스크립트
 └── src/
-    ├── main.rs           # 앱 진입점, eframe GUI 루프, 백그라운드 폴링 스레드
-    ├── logitech.rs       # Logitech HID++ 4.2 패킷 송수신 및 배터리 조회
+    ├── main.rs           # CLI 인자(`--popup`) 분기 및 실행 모드 진입점
+    ├── config.rs         # 사용자 설정 영구 저장 및 저메모리 모드 배터리 스냅샷 직렬화
+    ├── logitech.rs       # Logitech HID++ 2.0 기기 스캔, 프로토콜 자동 감지 및 배터리 조회
+    ├── poller.rs         # 공통 백그라운드 HID++ 폴링 스레드 및 알림 연동
+    ├── resident.rs       # 상주 모드 (단일 프로세스 eframe + 트레이)
+    ├── low_memory.rs     # 저메모리 트레이 데몬(winit) 및 --popup 서브프로세스
+    ├── ui.rs             # 다중 기기 카드 UI, OS별 상단 호버 컨트롤, 종료 확인 오버레이
     ├── gauge.rs          # egui Painter 기반 270도 오픈형 도넛 게이지 위젯
-    ├── notifier.rs       # 저전력 OS 알림 및 히스테리시스 상태 관리 + 단위 테스트
-    └── tray.rs           # 크로스플랫폼 시스템 트레이 아이콘/메뉴 및 창 토글 제어
+    ├── notifier.rs       # 기기별 저전력 OS 알림 및 히스테리시스 상태 관리
+    └── tray.rs           # 크로스플랫폼 시스템 트레이 아이콘/메뉴 및 잔량 표시
 ```
 
 ---
 
 ## 로드맵
 
-- [x] Logitech LIGHTSPEED 수신기 HID++ 배터리 조회
-- [x] 타이틀바 없는 둥근 카드형 도넛 게이지 UI
-- [x] 백그라운드 폴링(`std::thread` + `mpsc`) 및 자동 재연결
-- [x] 저전력 OS 알림 및 히스테리시스 중복 방지
+- [x] Logitech 범용 HID++ 2.0 자동 탐지 및 다중 기기 배터리 조회 (G HUB 공존 지원)
+- [x] 타이틀바 없는 둥근 다중 카드형 도넛 게이지 UI 및 OS별 상단 호버 컨트롤
+- [x] 백그라운드 주기 폴링, 자동 재연결 및 저메모리 모드(트레이 데몬 + `--popup` 분리)
+- [x] 기기별 저전력 OS 알림, 히스테리시스 중복 방지 및 트레이 설정 메뉴(영구 저장)
 - [x] macOS 메뉴바 / Windows 10·11 시스템 트레이 연동
-- [ ] Razer / Pulsar 무선 기기 지원 및 멀티 기기 자동 탐지
+- [ ] Razer / Pulsar 등 멀티 브랜드 무선 기기 지원
