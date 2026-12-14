@@ -1,14 +1,21 @@
-use hidapi::HidApi;
+use hidapi::{HidApi, HidDevice, HidError};
 
 const LOGITECH_VID: u16 = 0x046D;
 const TARGET_PID: u16 = 0xC53F;
 const HIDPP_USAGE_PAGE: u16 = 0xFF00;
-const HIDPP_LONG_USAGE: u16 = 0x0002; // 20바이트 Long 리포트 통로
+const HIDPP_LONG_USAGE: u16 = 0x0002;
+const DEVICE_INDEX: u8 = 0x01;
+
+// 로지텍의 3가지 배터리 Feature ID 목록
+const BATTERY_FEATURES: [(u16, &str); 3] = [
+    (0x1004, "UnifiedBattery (최신 %)"),
+    (0x1001, "BatteryVoltage (게이밍 마우스 전압 mV)"),
+    (0x1000, "BatteryStatus (구형 %)"),
+];
 
 fn main() {
     let api = HidApi::new().expect("HidApi 초기화 실패");
 
-    // 1. 조건에 맞는 첫 번째 장치 정보 찾기 (find)
     let device_info = api
         .device_list()
         .find(|d| {
@@ -17,32 +24,74 @@ fn main() {
                 && d.usage_page() == HIDPP_USAGE_PAGE
                 && d.usage() == HIDPP_LONG_USAGE
         })
-        .expect("0xC53F (Usage 0x0002) 장치를 찾을 수 없습니다");
+        .expect("로지텍 수신기를 찾을 수 없습니다");
 
-    // 2. 찾은 장치 실제로 열기 (통신 채널 연결)
-    let device = device_info
-        .open_device(&api)
-        .expect("장치 열기 실패 (macOS 입력 모니터링 권한 확인 필요)");
+    let device = device_info.open_device(&api).expect("장치 열기 실패");
 
-    // 3. 보낼 20바이트 패킷 준비 (전부 0으로 초기화)
-    let mut request = [0u8; 20];
-    request[0] = 0x11; // Report ID: Long 리포트 (20바이트)
-    request[1] = 0x01; // Device Index: 수신기에 연결된 1번 기기
-    request[2] = 0x00; // Feature Index: 0x00 (IRoot - 기본 시스템 기능)
-    request[3] = 0x11; // Function 1 (Ping) << 4 | SW_ID (0x1)
-    request[4] = 0x00;
-    request[5] = 0x00;
-    request[6] = 0xAA; // 테스트용 임의 데이터 (기기가 이 값을 그대로 돌려줌)
+    for (feature_id, name) in BATTERY_FEATURES {
+        let index = get_feature_index(&device, feature_id).expect("Feature 인덱스 조회 실패");
 
-    // 4. 패킷 전송
-    device.write(&request).expect("패킷 전송 실패");
-    println!("전송 완료: {:02X?}", request);
+        if let Some(idx) = index {
+            println!(
+                "발견! [0x{:04X}] {} -> 인덱스: 0x{:02X}",
+                feature_id, name, idx
+            );
 
-    // 5. 응답 받기 (최대 1000ms 대기)
-    let mut response = [0u8; 20];
-    let len = device
-        .read_timeout(&mut response, 1000)
-        .expect("응답 읽기 실패");
+            let resp = send_hidpp(&device, idx, 0x01, &[0x00, 0x00, 0x00])
+                .expect("배터리 데이터 조회 실패");
 
-    println!("수신 ({len}바이트): {:02X?}", &response[..len]);
+            println!("원시 응답: {:02X?}", resp);
+
+            if feature_id == 0x1001 {
+                let mv = u16::from_be_bytes([resp[4], resp[5]]);
+                println!(
+                    "=> 현재 배터리 전압: {} mV (상태 바이트: 0x{:02X})",
+                    mv, resp[6]
+                );
+            } else if feature_id == 0x1000 {
+                println!(
+                    "=> 현재 배터리: {}% (상태 바이트: 0x{:02X})",
+                    resp[4], resp[6]
+                );
+            }
+        }
+    }
+}
+
+/// 공통 HID++ 20바이트 패킷 송수신 함수
+fn send_hidpp(
+    device: &HidDevice,
+    feature_index: u8,
+    func_and_sw_id: u8,
+    params: &[u8],
+) -> Result<[u8; 20], HidError> {
+    let mut req = [0u8; 20];
+    req[0] = 0x11;
+    req[1] = DEVICE_INDEX;
+    req[2] = feature_index;
+    req[3] = func_and_sw_id;
+
+    for (i, &byte) in params.iter().enumerate() {
+        req[4 + i] = byte;
+    }
+
+    device.write(&req)?;
+
+    let mut resp = [0u8; 20];
+    device.read_timeout(&mut resp, 1000)?;
+    Ok(resp)
+}
+
+/// IRoot(0x00)에 질의해 특정 Feature ID의 동적 인덱스를 찾는 함수
+fn get_feature_index(device: &HidDevice, feature_id: u16) -> Result<Option<u8>, HidError> {
+    let high_byte = (feature_id >> 8) as u8;
+    let low_byte = (feature_id & 0xFF) as u8;
+
+    let resp = send_hidpp(device, 0x00, 0x01, &[high_byte, low_byte])?;
+
+    if resp[4] == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(resp[4]))
+    }
 }
