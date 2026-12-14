@@ -5,26 +5,48 @@ mod logitech;
 mod notifier;
 mod tray;
 
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
 use eframe::egui;
 use hidapi::HidApi;
-use logitech::{BatteryInfo, LogitechMouse};
+use logitech::{DeviceBattery, LogitechManager};
 use notifier::LowBatteryNotifier;
 use tray::AppTray;
 
-const TARGET_PID: u16 = 0xC53F;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const RESCAN_EVERY_N_TICKS: u32 = 3; // 15초마다 새 기기/절전 해제 기기 재탐색
 const LOW_BATTERY_THRESHOLD: u8 = 20;
 const NOTIFY_RESET_THRESHOLD: u8 = 30;
 
+const MAX_COLUMNS: usize = 3;
+const GAUGE_CELL_SIZE: f32 = 228.0;
+const WINDOW_PADDING: f32 = 16.0;
+
+/// 폴러와 UI가 공유하는 최신 배터리 스냅샷 (무제한 큐 누적 방지)
+struct SharedBatteries {
+    version: u64,
+    devices: Vec<DeviceBattery>,
+}
+
 /// 화면 상태를 들고 있을 앱 구조체
 struct BatteryApp {
-    info: Option<BatteryInfo>,
-    rx: mpsc::Receiver<BatteryInfo>,
+    devices: Vec<DeviceBattery>,
+    shared: Arc<Mutex<SharedBatteries>>,
+    seen_version: u64,
     tray: AppTray,
+    last_window_size: egui::Vec2,
+}
+
+fn compute_window_size(device_count: usize) -> egui::Vec2 {
+    let count = device_count.max(1);
+    let cols = count.min(MAX_COLUMNS);
+    let rows = count.div_ceil(MAX_COLUMNS);
+    egui::vec2(
+        cols as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING,
+        rows as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING,
+    )
 }
 
 /// eframe::App 트레이트 구현 (매 프레임마다 ui가 호출됨)
@@ -46,10 +68,23 @@ impl eframe::App for BatteryApp {
             self.tray.hide_window(ui.ctx());
         }
 
-        // 백그라운드 스레드에서 새 배터리 정보가 도착했으면 꺼내서 갱신 (논블로킹)
-        while let Ok(latest) = self.rx.try_recv() {
-            self.info = Some(latest);
-            self.tray.update_battery("Logitech", latest.percentage);
+        // 공유 스냅샷에 새 버전이 있을 때만 동기화 및 트레이/창 크기 갱신
+        let mut updated = false;
+        if let Ok(state) = self.shared.lock()
+            && state.version != self.seen_version
+        {
+            self.devices.clone_from(&state.devices);
+            self.seen_version = state.version;
+            updated = true;
+        }
+        if updated {
+            self.tray.update_batteries(&self.devices);
+            let target_size = compute_window_size(self.devices.len());
+            if target_size != self.last_window_size {
+                self.last_window_size = target_size;
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
+            }
         }
 
         let panel_frame = egui::Frame::central_panel(ui.style())
@@ -70,19 +105,32 @@ impl eframe::App for BatteryApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
 
-                ui.centered_and_justified(|ui| {
-                    if let Some(info) = self.info {
-                        gauge::draw_donut_gauge(ui, "Logitech", info.percentage, info.is_charging);
-                    } else {
-                        ui.label("Connecting...");
-                    }
-                });
+                if self.devices.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Searching for Logitech devices...");
+                    });
+                } else {
+                    ui.vertical_centered(|ui| {
+                        for row in self.devices.chunks(MAX_COLUMNS) {
+                            ui.horizontal(|ui| {
+                                for dev in row {
+                                    gauge::draw_donut_gauge(
+                                        ui,
+                                        &dev.name,
+                                        dev.percentage,
+                                        dev.is_charging,
+                                    );
+                                }
+                            });
+                        }
+                    });
+                }
             });
     }
 }
 
-/// 백그라운드 스레드에서 주기적으로 배터리를 읽어 채널로 전송
-fn spawn_battery_poller(tx: mpsc::Sender<BatteryInfo>, ctx: egui::Context) {
+/// 백그라운드 스레드에서 주기적으로 연결된 모든 로지텍 기기 배터리를 읽어 공유 상태 갱신
+fn spawn_battery_poller(shared: Weak<Mutex<SharedBatteries>>, ctx: egui::Context) {
     thread::spawn(move || {
         let mut api = match HidApi::new() {
             Ok(api) => api,
@@ -91,53 +139,56 @@ fn spawn_battery_poller(tx: mpsc::Sender<BatteryInfo>, ctx: egui::Context) {
                 return;
             }
         };
-        let mut mouse: Option<LogitechMouse> = None;
+        let mut manager = LogitechManager::new();
         let mut notifier = LowBatteryNotifier::new(LOW_BATTERY_THRESHOLD, NOTIFY_RESET_THRESHOLD);
+        let mut prev_devices: Vec<DeviceBattery> = Vec::new();
+        let mut has_published = false;
+        let mut tick: u32 = 0;
 
         loop {
-            // 아직 연결되지 않았으면 장치 목록을 새로고침하고 재연결 시도
-            if mouse.is_none() {
-                let _ = api.refresh_devices();
-                match LogitechMouse::open(&api, TARGET_PID) {
-                    Ok(m) => {
-                        eprintln!("마우스 연결 성공");
-                        mouse = Some(m);
-                    }
-                    Err(e) => eprintln!("마우스 연결 실패 (재시도 예정): {e}"),
-                }
+            let Some(shared_arc) = shared.upgrade() else {
+                // 앱이 종료되어 BatteryApp이 드롭되면 스레드도 깔끔하게 종료
+                break;
+            };
+
+            if tick.is_multiple_of(RESCAN_EVERY_N_TICKS) || manager.device_count() == 0 {
+                manager.scan(&mut api);
+            }
+            tick = tick.wrapping_add(1);
+
+            let devices = manager.read_all();
+            for dev in &devices {
+                notifier.check_and_notify(&dev.id, &dev.name, dev.percentage, dev.is_charging);
             }
 
-            if let Some(ref m) = mouse {
-                match m.read_battery() {
-                    Ok(info) => {
-                        notifier.check_and_notify("Logitech", info.percentage);
+            // 배터리 상태가 실제로 변했을 때만 스냅샷 갱신 및 UI 리페인트 요청
+            if !has_published || devices != prev_devices {
+                prev_devices.clone_from(&devices);
+                has_published = true;
 
-                        if tx.send(info).is_err() {
-                            // 앱이 종료되어 rx가 드롭되면 스레드도 깔끔하게 종료
-                            break;
-                        }
-                        ctx.request_repaint(); // UI에 새 데이터로 다시 그리라고 알림
-                    }
-                    Err(e) => {
-                        eprintln!("배터리 읽기 실패 (재연결 예정): {e}");
-                        mouse = None;
-                    }
+                if let Ok(mut state) = shared_arc.lock() {
+                    state.devices = devices;
+                    state.version = state.version.wrapping_add(1);
                 }
+                ctx.request_repaint();
             }
 
+            drop(shared_arc);
             thread::sleep(POLL_INTERVAL);
         }
     });
 }
 
 fn main() -> eframe::Result {
+    let initial_size = compute_window_size(1);
+
     // 1. 타이틀바 없는 둥근 카드형 팝업 창 옵션 설정 (시작 시 트레이에 숨김 상태)
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([240.0, 240.0])
+            .with_inner_size(initial_size)
             .with_decorations(false) // 상단 타이틀바(신호등 버튼) 제거
             .with_transparent(true) // 둥근 모서리 밖 배경 투명화
-            .with_resizable(false) // 카드 크기 고정
+            .with_resizable(false) // 기기 수에 따라 코드에서 크기 자동 조절
             .with_taskbar(false) // Windows 작업표시줄에 팝업 창 중복 표시 방지
             .with_visible(false), // 평소 백그라운드 상주 (트레이 클릭 시 토글)
         ..Default::default()
@@ -147,15 +198,20 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "gear-battery-trace",
         options,
-        Box::new(|cc| {
-            let (tx, rx) = mpsc::channel();
-            spawn_battery_poller(tx, cc.egui_ctx.clone());
+        Box::new(move |cc| {
+            let shared = Arc::new(Mutex::new(SharedBatteries {
+                version: 0,
+                devices: Vec::new(),
+            }));
+            spawn_battery_poller(Arc::downgrade(&shared), cc.egui_ctx.clone());
 
             let tray = AppTray::new(cc.egui_ctx.clone(), false)?;
             Ok(Box::new(BatteryApp {
-                info: None,
-                rx,
+                devices: Vec::new(),
+                shared,
+                seen_version: 0,
                 tray,
+                last_window_size: initial_size,
             }))
         }),
     )

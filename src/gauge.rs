@@ -1,4 +1,5 @@
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
+use std::borrow::Cow;
 use std::f32::consts::PI;
 
 /// 두 번째 이미지 스타일의 오픈형(270도) 라운드 캡 도넛 게이지
@@ -53,11 +54,12 @@ pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is
         );
     }
 
-    // 3. 상단 기기 이름 (예: Logitech)
+    // 3. 상단 기기 이름 (긴 모델명은 도넛 안쪽에 맞게 말줄임)
+    let display_name = truncate_name(device_name, 16);
     painter.text(
         Pos2::new(center.x, center.y - 42.0),
         Align2::CENTER_CENTER,
-        device_name,
+        display_name,
         FontId::proportional(13.0),
         Color32::from_rgb(130, 140, 155),
     );
@@ -109,13 +111,23 @@ fn draw_rounded_arc(
         })
         .collect();
 
+    // 시작점과 끝점을 먼저 복사해 두어 Vec clone 제거
+    let endpoints = points.first().copied().zip(points.last().copied());
+
     // 본체 선 그리기
-    painter.add(Shape::line(points.clone(), Stroke::new(thickness, color)));
+    painter.add(Shape::line(points, Stroke::new(thickness, color)));
 
     // 시작점과 끝점에 반지름 = 두께/2 인 원을 채워 둥근 캡 효과 구현
     let cap_radius = thickness / 2.0;
-    if let (Some(&first), Some(&last)) = (points.first(), points.last()) {
+    if let Some((first, last)) = endpoints {
         painter.circle_filled(first, cap_radius, color);
         painter.circle_filled(last, cap_radius, color);
+    }
+}
+
+fn truncate_name(name: &str, max_chars: usize) -> Cow<'_, str> {
+    match name.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => Cow::Owned(format!("{}…", &name[..byte_idx])),
+        None => Cow::Borrowed(name),
     }
 }

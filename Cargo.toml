@@ -8,3 +8,9 @@ eframe = "0.38.0"
 hidapi = "2.6.7"
 notify-rust = "4.19.0"
 tray-icon = "0.28.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

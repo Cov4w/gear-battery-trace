@@ -5,6 +5,8 @@ use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::logitech::DeviceBattery;
+
 const MENU_TOGGLE_ID: &str = "toggle";
 const MENU_QUIT_ID: &str = "quit";
 
@@ -95,12 +97,38 @@ impl AppTray {
         self.quitting.load(Ordering::Relaxed)
     }
 
-    /// 트레이 툴팁(macOS/Windows) 및 메뉴바 텍스트(macOS)에 최신 배터리 잔량 반영
-    pub fn update_battery(&self, device_name: &str, percentage: u8) {
-        let _ = self
-            .tray_icon
-            .set_tooltip(Some(format!("{device_name}: {percentage}%")));
-        self.tray_icon.set_title(Some(format!(" {percentage}%")));
+    /// 트레이 툴팁(macOS/Windows) 및 메뉴바 텍스트(macOS)에 연결된 모든 기기 배터리 반영
+    pub fn update_batteries(&self, devices: &[DeviceBattery]) {
+        if devices.is_empty() {
+            let _ = self
+                .tray_icon
+                .set_tooltip(Some("gear-battery-trace (연결된 기기 없음)"));
+            self.tray_icon.set_title(Some(""));
+            return;
+        }
+
+        let tooltip = devices
+            .iter()
+            .map(|d| {
+                let suffix = if d.is_charging { " ⚡" } else { "" };
+                format!("{}: {}%{suffix}", d.name, d.percentage)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = self.tray_icon.set_tooltip(Some(tooltip));
+
+        let title = if devices.len() <= 3 {
+            let joined = devices
+                .iter()
+                .map(|d| format!("{}%", d.percentage))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            format!(" {joined}")
+        } else {
+            let min_pct = devices.iter().map(|d| d.percentage).min().unwrap_or(0);
+            format!(" {min_pct}% ({})", devices.len())
+        };
+        self.tray_icon.set_title(Some(title));
     }
 }
 
