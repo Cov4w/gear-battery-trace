@@ -65,4 +65,11 @@ mod tests {
         assert!(!notifier.should_notify(100)); // 건전지 교체 등으로 30% 이상 회복: 상태 초기화
         assert!(notifier.should_notify(15)); // 이후 다시 20% 이하가 되면 재알림 발송
     }
+
+    #[test]
+    #[ignore = "실제 macOS OS 알림을 띄우는 수동 테스트 (cargo test -- --ignored 로 실행)"]
+    fn send_real_os_notification() {
+        let mut notifier = LowBatteryNotifier::new(20, 30);
+        notifier.check_and_notify("Logitech (테스트)", 15);
+    }
 }
