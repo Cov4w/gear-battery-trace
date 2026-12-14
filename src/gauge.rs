@@ -1,67 +1,65 @@
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
 use std::borrow::Cow;
 use std::f32::consts::PI;
 
-/// 두 번째 이미지 스타일의 오픈형(270도) 라운드 캡 도넛 게이지
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
+
+const GAUGE_SIZE: f32 = 220.0;
+const GAUGE_RADIUS: f32 = 84.0;
+const GAUGE_THICKNESS: f32 = 11.0;
+const START_DEG: f32 = 135.0; // 7시 30분
+const SWEEP_DEG: f32 = 270.0; // 시계 방향 270도 -> 4시 30분(405도)
+const ARC_SEGMENTS: usize = 80;
+const MAX_DEVICE_NAME_CHARS: usize = 16;
+
+const COLOR_TRACK: Color32 = Color32::from_rgb(34, 40, 52);
+const COLOR_GREEN: Color32 = Color32::from_rgb(82, 214, 129);
+const COLOR_AMBER: Color32 = Color32::from_rgb(245, 185, 66);
+const COLOR_RED: Color32 = Color32::from_rgb(235, 87, 87);
+const COLOR_MUTED: Color32 = Color32::from_rgb(130, 140, 155);
+
+/// 오픈형(270도) 라운드 캡 도넛 게이지
 pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is_charging: bool) {
-    let size = Vec2::splat(220.0);
+    let size = Vec2::splat(GAUGE_SIZE);
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter();
-
     let center = rect.center();
-    let radius = 84.0;
-    let thickness = 11.0;
-
-    // 7시 30분(135도) -> 시계 방향으로 270도 -> 4시 30분(405도)
-    let start_deg: f32 = 135.0;
-    let sweep_deg: f32 = 270.0;
 
     // 1. 배경 트랙 (어두운 슬레이트 색 + 양 끝 둥글게)
-    let track_color = Color32::from_rgb(34, 40, 52);
     draw_rounded_arc(
         painter,
         center,
-        radius,
-        start_deg,
-        start_deg + sweep_deg,
-        thickness,
-        track_color,
+        GAUGE_RADIUS,
+        START_DEG,
+        START_DEG + SWEEP_DEG,
+        GAUGE_THICKNESS,
+        COLOR_TRACK,
     );
 
     // 2. 현재 배터리 잔량 아크 (잔량별 색상 분기 + 양 끝 둥글게)
     let ratio = (percentage.min(100) as f32) / 100.0;
-    let active_end_deg = start_deg + (sweep_deg * ratio);
-
-    let gauge_color = if is_charging {
-        Color32::from_rgb(82, 214, 129) // 충전 중: 민트 그린
-    } else if percentage >= 50 {
-        Color32::from_rgb(82, 214, 129) // 50% 이상: 민트 그린
-    } else if percentage >= 20 {
-        Color32::from_rgb(245, 185, 66) // 20~49%: 앰버 옐로우
-    } else {
-        Color32::from_rgb(235, 87, 87) // 20% 미만: 코랄 레드
-    };
+    let active_end_deg = START_DEG + (SWEEP_DEG * ratio);
+    let gauge_color = gauge_color_for(percentage, is_charging);
 
     if percentage > 0 {
         draw_rounded_arc(
             painter,
             center,
-            radius,
-            start_deg,
+            GAUGE_RADIUS,
+            START_DEG,
             active_end_deg,
-            thickness,
+            GAUGE_THICKNESS,
             gauge_color,
         );
     }
 
     // 3. 상단 기기 이름 (긴 모델명은 도넛 안쪽에 맞게 말줄임)
-    let display_name = truncate_name(device_name, 16);
+    let display_name = truncate_name(device_name, MAX_DEVICE_NAME_CHARS);
     painter.text(
         Pos2::new(center.x, center.y - 42.0),
         Align2::CENTER_CENTER,
         display_name,
         FontId::proportional(13.0),
-        Color32::from_rgb(130, 140, 155),
+        COLOR_MUTED,
     );
 
     // 4. 중앙 큰 % 텍스트
@@ -75,9 +73,9 @@ pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is
 
     // 5. % 아래 상태 텍스트
     let (status_text, status_color) = if is_charging {
-        ("⚡ Charging", Color32::from_rgb(82, 214, 129))
+        ("⚡ Charging", COLOR_GREEN)
     } else {
-        ("Active", Color32::from_rgb(130, 140, 155))
+        ("Active", COLOR_MUTED)
     };
 
     painter.text(
@@ -87,6 +85,16 @@ pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is
         FontId::proportional(14.0),
         status_color,
     );
+}
+
+fn gauge_color_for(percentage: u8, is_charging: bool) -> Color32 {
+    if is_charging || percentage >= 50 {
+        COLOR_GREEN // 충전 중 또는 50% 이상: 민트 그린
+    } else if percentage >= 20 {
+        COLOR_AMBER // 20~49%: 앰버 옐로우
+    } else {
+        COLOR_RED // 20% 미만: 코랄 레드
+    }
 }
 
 /// 양 끝부분이 둥근(Round Cap) 원호를 그리는 헬퍼 함수
@@ -99,10 +107,9 @@ fn draw_rounded_arc(
     thickness: f32,
     color: Color32,
 ) {
-    let segments = 80; // 숫자가 클수록 곡선이 매끄러워짐
-    let points: Vec<Pos2> = (0..=segments)
+    let points: Vec<Pos2> = (0..=ARC_SEGMENTS)
         .map(|i| {
-            let t = i as f32 / segments as f32;
+            let t = i as f32 / ARC_SEGMENTS as f32;
             let angle_rad = (start_deg + (end_deg - start_deg) * t) * (PI / 180.0);
             Pos2::new(
                 center.x + radius * angle_rad.cos(),
@@ -114,10 +121,8 @@ fn draw_rounded_arc(
     // 시작점과 끝점을 먼저 복사해 두어 Vec clone 제거
     let endpoints = points.first().copied().zip(points.last().copied());
 
-    // 본체 선 그리기
     painter.add(Shape::line(points, Stroke::new(thickness, color)));
 
-    // 시작점과 끝점에 반지름 = 두께/2 인 원을 채워 둥근 캡 효과 구현
     let cap_radius = thickness / 2.0;
     if let Some((first, last)) = endpoints {
         painter.circle_filled(first, cap_radius, color);
@@ -129,5 +134,26 @@ fn truncate_name(name: &str, max_chars: usize) -> Cow<'_, str> {
     match name.char_indices().nth(max_chars) {
         Some((byte_idx, _)) => Cow::Owned(format!("{}…", &name[..byte_idx])),
         None => Cow::Borrowed(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_ascii_and_multibyte_names() {
+        assert_eq!(truncate_name("MX Keys", 16), "MX Keys");
+        assert_eq!(truncate_name("PRO X SUPERLIGHT 2", 16), "PRO X SUPERLIGHT…");
+        assert_eq!(truncate_name("로지텍마우스프로", 5), "로지텍마우…");
+    }
+
+    #[test]
+    fn selects_gauge_color_by_charge_and_level() {
+        assert_eq!(gauge_color_for(10, true), COLOR_GREEN);
+        assert_eq!(gauge_color_for(50, false), COLOR_GREEN);
+        assert_eq!(gauge_color_for(49, false), COLOR_AMBER);
+        assert_eq!(gauge_color_for(20, false), COLOR_AMBER);
+        assert_eq!(gauge_color_for(19, false), COLOR_RED);
     }
 }

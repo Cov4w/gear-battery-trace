@@ -105,17 +105,8 @@ impl AppTray {
         // 2. 트레이 메뉴 항목 클릭 → 액션 전달
         let menu_cb = on_action;
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            let id = event.id().as_ref();
-            if id == MENU_TOGGLE_ID {
-                menu_cb(TrayAction::ToggleWindow);
-            } else if id == MENU_LOW_MEMORY_ID {
-                menu_cb(TrayAction::ToggleLowMemoryMode);
-            } else if id == MENU_QUIT_ID {
-                menu_cb(TrayAction::Quit);
-            } else if let Some(rest) = id.strip_prefix(MENU_THRESHOLD_PREFIX)
-                && let Ok(pct) = rest.parse::<u8>()
-            {
-                menu_cb(TrayAction::SetLowBatteryThreshold(pct));
+            if let Some(action) = parse_menu_action(event.id().as_ref()) {
+                menu_cb(action);
             }
         })));
 
@@ -138,36 +129,54 @@ impl AppTray {
 
     /// 트레이 툴팁(macOS/Windows) 및 메뉴바 텍스트(macOS)에 연결된 모든 기기 배터리 반영
     pub fn update_batteries(&self, devices: &[DeviceBattery]) {
-        if devices.is_empty() {
-            let _ = self
-                .tray_icon
-                .set_tooltip(Some("gear-battery-trace (연결된 기기 없음)"));
-            self.tray_icon.set_title(Some(""));
-            return;
-        }
+        let _ = self.tray_icon.set_tooltip(Some(format_tooltip(devices)));
+        self.tray_icon.set_title(Some(format_title(devices)));
+    }
+}
 
-        let tooltip = devices
+fn parse_menu_action(id: &str) -> Option<TrayAction> {
+    match id {
+        MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
+        MENU_LOW_MEMORY_ID => Some(TrayAction::ToggleLowMemoryMode),
+        MENU_QUIT_ID => Some(TrayAction::Quit),
+        _ => id
+            .strip_prefix(MENU_THRESHOLD_PREFIX)?
+            .parse::<u8>()
+            .ok()
+            .map(TrayAction::SetLowBatteryThreshold),
+    }
+}
+
+fn format_tooltip(devices: &[DeviceBattery]) -> String {
+    if devices.is_empty() {
+        return "gear-battery-trace (연결된 기기 없음)".to_string();
+    }
+
+    devices
+        .iter()
+        .map(|d| {
+            let suffix = if d.is_charging { " ⚡" } else { "" };
+            format!("{}: {}%{suffix}", d.name, d.percentage)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_title(devices: &[DeviceBattery]) -> String {
+    if devices.is_empty() {
+        return String::new();
+    }
+
+    if devices.len() <= 3 {
+        let joined = devices
             .iter()
-            .map(|d| {
-                let suffix = if d.is_charging { " ⚡" } else { "" };
-                format!("{}: {}%{suffix}", d.name, d.percentage)
-            })
+            .map(|d| format!("{}%", d.percentage))
             .collect::<Vec<_>>()
-            .join("\n");
-        let _ = self.tray_icon.set_tooltip(Some(tooltip));
-
-        let title = if devices.len() <= 3 {
-            let joined = devices
-                .iter()
-                .map(|d| format!("{}%", d.percentage))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            format!(" {joined}")
-        } else {
-            let min_pct = devices.iter().map(|d| d.percentage).min().unwrap_or(0);
-            format!(" {min_pct}% ({})", devices.len())
-        };
-        self.tray_icon.set_title(Some(title));
+            .join(" · ");
+        format!(" {joined}")
+    } else {
+        let min_pct = devices.iter().map(|d| d.percentage).min().unwrap_or(0);
+        format!(" {min_pct}% ({})", devices.len())
     }
 }
 
@@ -215,4 +224,55 @@ fn create_tray_icon() -> Icon {
     }
 
     Icon::from_rgba(rgba, SIZE, SIZE).expect("트레이 아이콘 생성 실패")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_device(name: &str, percentage: u8, is_charging: bool) -> DeviceBattery {
+        DeviceBattery {
+            id: Arc::from(name),
+            name: Arc::from(name),
+            percentage,
+            is_charging,
+        }
+    }
+
+    #[test]
+    fn parses_menu_actions() {
+        assert_eq!(parse_menu_action("toggle"), Some(TrayAction::ToggleWindow));
+        assert_eq!(
+            parse_menu_action("low_memory_mode"),
+            Some(TrayAction::ToggleLowMemoryMode)
+        );
+        assert_eq!(parse_menu_action("quit"), Some(TrayAction::Quit));
+        assert_eq!(
+            parse_menu_action("threshold:25"),
+            Some(TrayAction::SetLowBatteryThreshold(25))
+        );
+        assert_eq!(parse_menu_action("threshold:abc"), None);
+        assert_eq!(parse_menu_action("unknown"), None);
+    }
+
+    #[test]
+    fn formats_tooltip_and_title() {
+        assert_eq!(format_tooltip(&[]), "gear-battery-trace (연결된 기기 없음)");
+        assert_eq!(format_title(&[]), "");
+
+        let two = vec![
+            sample_device("Mouse", 80, false),
+            sample_device("Keyboard", 45, true),
+        ];
+        assert_eq!(format_tooltip(&two), "Mouse: 80%\nKeyboard: 45% ⚡");
+        assert_eq!(format_title(&two), " 80% · 45%");
+
+        let four = vec![
+            sample_device("A", 90, false),
+            sample_device("B", 30, false),
+            sample_device("C", 75, false),
+            sample_device("D", 50, false),
+        ];
+        assert_eq!(format_title(&four), " 30% (4)");
+    }
 }

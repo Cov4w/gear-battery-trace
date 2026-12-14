@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -113,7 +114,7 @@ fn serialize_battery_state(devices: &[DeviceBattery]) -> String {
         let id = sanitize_field(&d.id);
         let name = sanitize_field(&d.name);
         let charging = u8::from(d.is_charging);
-        out.push_str(&format!("{id}\t{}\t{charging}\t{name}\n", d.percentage));
+        let _ = writeln!(out, "{id}\t{}\t{charging}\t{name}", d.percentage);
     }
     out
 }
@@ -178,5 +179,28 @@ mod tests {
         ];
         let raw = serialize_battery_state(&devices);
         assert_eq!(parse_battery_state(&raw), devices);
+    }
+
+    #[test]
+    fn config_parse_ignores_invalid_and_clamps_threshold() {
+        let parsed =
+            AppConfig::parse("invalid_line\nlow_memory_mode=notabool\nlow_battery_threshold=150\n");
+        assert!(!parsed.low_memory_mode);
+        assert_eq!(parsed.low_battery_threshold, 100);
+    }
+
+    #[test]
+    fn battery_state_sanitizes_control_chars_and_clamps_percentage() {
+        let devices = vec![DeviceBattery {
+            id: Arc::from("p\t1"),
+            name: Arc::from("MX\nMaster\r3"),
+            percentage: 120,
+            is_charging: false,
+        }];
+        let parsed = parse_battery_state(&serialize_battery_state(&devices));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id.as_ref(), "p 1");
+        assert_eq!(parsed[0].name.as_ref(), "MX Master 3");
+        assert_eq!(parsed[0].percentage, 100);
     }
 }

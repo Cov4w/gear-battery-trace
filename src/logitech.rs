@@ -24,6 +24,13 @@ const SW_ID_MIN: u8 = 0x0B;
 const SW_ID_SPAN: u8 = 5; // 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
 static NEXT_SW_ID: AtomicU8 = AtomicU8::new(0);
 
+// HID++ 2.0 Root / Error 상수
+const ROOT_FEATURE_INDEX: u8 = 0x00;
+const FUNC_GET_FEATURE: u8 = 0x00;
+const FUNC_GET_PROTOCOL_VERSION: u8 = 0x01;
+const HIDPP1_ERROR_TAG: u8 = 0x8F;
+const HIDPP2_ERROR_FEATURE: u8 = 0xFF;
+
 // HID++ 2.0 Feature IDs
 const FEATURE_DEVICE_NAME: u16 = 0x0005;
 const FEATURE_BATTERY_STATUS: u16 = 0x1000;
@@ -62,6 +69,17 @@ struct LogicalDevice {
     consecutive_failures: u8,
 }
 
+impl LogicalDevice {
+    fn to_battery(&self, percentage: u8, is_charging: bool) -> DeviceBattery {
+        DeviceBattery {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            percentage,
+            is_charging,
+        }
+    }
+}
+
 struct OpenedInterface {
     hid: HidDevice,
     fallback_name: String,
@@ -70,15 +88,14 @@ struct OpenedInterface {
 }
 
 /// 연결된 모든 로지텍 HID++ 2.0 기기를 탐색하고 배터리를 읽는 매니저
+#[derive(Default)]
 pub struct LogitechManager {
     interfaces: HashMap<String, OpenedInterface>,
 }
 
 impl LogitechManager {
     pub fn new() -> Self {
-        Self {
-            interfaces: HashMap::new(),
-        }
+        Self::default()
     }
 
     /// 현재 시스템의 로지텍 HID++ 인터페이스를 스캔해 새 기기를 등록
@@ -157,12 +174,7 @@ impl LogitechManager {
                     Ok((percentage, is_charging)) => {
                         dev.last_battery = Some((percentage, is_charging));
                         dev.consecutive_failures = 0;
-                        results.push(DeviceBattery {
-                            id: dev.id.clone(),
-                            name: dev.name.clone(),
-                            percentage,
-                            is_charging,
-                        });
+                        results.push(dev.to_battery(percentage, is_charging));
                         alive_devices.push(dev);
                     }
                     Err(HidppError::Io) => {
@@ -173,12 +185,7 @@ impl LogitechManager {
                         dev.consecutive_failures = dev.consecutive_failures.saturating_add(1);
                         if dev.consecutive_failures < MAX_CONSECUTIVE_FAILURES {
                             if let Some((percentage, is_charging)) = dev.last_battery {
-                                results.push(DeviceBattery {
-                                    id: dev.id.clone(),
-                                    name: dev.name.clone(),
-                                    percentage,
-                                    is_charging,
-                                });
+                                results.push(dev.to_battery(percentage, is_charging));
                             }
                             alive_devices.push(dev);
                         }
@@ -264,8 +271,8 @@ fn probe_slot(
     let ping = send_hidpp(
         hid,
         device_index,
-        0x00,
-        0x01,
+        ROOT_FEATURE_INDEX,
+        FUNC_GET_PROTOCOL_VERSION,
         &[0x00, 0x00, PING_BYTE],
         PROBE_TIMEOUT,
         false,
@@ -313,8 +320,8 @@ fn find_feature_index(
     let resp = send_hidpp(
         hid,
         device_index,
-        0x00,
-        0x00,
+        ROOT_FEATURE_INDEX,
+        FUNC_GET_FEATURE,
         &[high, low],
         PROBE_TIMEOUT,
         false,
@@ -461,7 +468,7 @@ fn send_hidpp(
         }
 
         // 내 요청에 대한 HID++ 2.0 에러 응답만 처리
-        if resp[2] == 0xFF && resp[3] == feature_index && resp[4] == func_and_sw {
+        if resp[2] == HIDPP2_ERROR_FEATURE && resp[3] == feature_index && resp[4] == func_and_sw {
             return Err(HidppError::ProtocolError);
         }
 
@@ -476,7 +483,7 @@ fn send_hidpp(
 
 fn is_matching_hidpp1_error(resp: &[u8; 20], feature_index: u8, func_and_sw: u8) -> bool {
     resp[0] == REPORT_ID_SHORT
-        && resp[2] == 0x8F
+        && resp[2] == HIDPP1_ERROR_TAG
         && resp[3] == feature_index
         && resp[4] == func_and_sw
 }

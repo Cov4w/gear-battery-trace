@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use notify_rust::Notification;
 
@@ -8,7 +8,7 @@ use crate::config::reset_threshold_for;
 pub struct LowBatteryNotifier {
     threshold: u8,       // 이 값 이하로 떨어지면 알림 발송 (예: 20%)
     reset_threshold: u8, // 이 값 이상으로 회복되면 알림 상태 초기화 (예: 30%)
-    notified_devices: HashMap<String, bool>,
+    notified_devices: HashSet<String>,
 }
 
 impl LowBatteryNotifier {
@@ -16,7 +16,7 @@ impl LowBatteryNotifier {
         Self {
             threshold,
             reset_threshold,
-            notified_devices: HashMap::new(),
+            notified_devices: HashSet::new(),
         }
     }
 
@@ -44,9 +44,7 @@ impl LowBatteryNotifier {
 
         let result = Notification::new()
             .summary("배터리 부족 알림")
-            .body(&format!(
-                "{device_name} 배터리가 {percentage}% 남았습니다."
-            ))
+            .body(&format!("{device_name} 배터리가 {percentage}% 남았습니다."))
             .show();
 
         if let Err(e) = result {
@@ -60,20 +58,15 @@ impl LowBatteryNotifier {
             return false;
         }
 
-        let already_notified = if let Some(flag) = self.notified_devices.get_mut(device_id) {
-            flag
-        } else {
-            self.notified_devices
-                .entry(device_id.to_string())
-                .or_insert(false)
-        };
-
-        if percentage >= self.reset_threshold && *already_notified {
+        if percentage >= self.reset_threshold {
             // 충전·건전지 교체 등으로 잔량이 충분히 회복되면 다시 알림 가능 상태로 복귀
-            *already_notified = false;
+            self.notified_devices.remove(device_id);
             false
-        } else if !is_charging && percentage <= self.threshold && !*already_notified {
-            *already_notified = true;
+        } else if !is_charging
+            && percentage <= self.threshold
+            && !self.notified_devices.contains(device_id)
+        {
+            self.notified_devices.insert(device_id.to_string());
             true
         } else {
             false
