@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use notify_rust::Notification;
 
+use crate::config::reset_threshold_for;
+
 /// 기기별 저전력 알림 상태를 관리하는 구조체 (히스테리시스 적용)
 pub struct LowBatteryNotifier {
     threshold: u8,       // 이 값 이하로 떨어지면 알림 발송 (예: 20%)
@@ -23,7 +25,7 @@ impl LowBatteryNotifier {
         let clamped = threshold.min(100);
         if self.threshold != clamped {
             self.threshold = clamped;
-            self.reset_threshold = clamped.saturating_add(10).min(100);
+            self.reset_threshold = reset_threshold_for(clamped);
             self.notified_devices.clear();
         }
     }

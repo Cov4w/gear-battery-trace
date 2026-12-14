@@ -25,11 +25,11 @@ impl Default for AppConfig {
     }
 }
 
-impl AppConfig {
-    pub fn reset_threshold(&self) -> u8 {
-        self.low_battery_threshold.saturating_add(10).min(100)
-    }
+pub fn reset_threshold_for(threshold: u8) -> u8 {
+    threshold.saturating_add(10).min(100)
+}
 
+impl AppConfig {
     pub fn load() -> Self {
         let Some(path) = config_file_path() else {
             return Self::default();
@@ -157,7 +157,7 @@ mod tests {
         };
         let parsed = AppConfig::parse(&cfg.serialize());
         assert_eq!(parsed, cfg);
-        assert_eq!(parsed.reset_threshold(), 25);
+        assert_eq!(reset_threshold_for(parsed.low_battery_threshold), 25);
     }
 
     #[test]

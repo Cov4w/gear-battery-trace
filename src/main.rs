@@ -6,14 +6,17 @@ mod logitech;
 mod notifier;
 mod tray;
 
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
+use config::{
+    AppConfig, read_battery_state, reset_threshold_for, state_file_path, write_battery_state,
+};
 use eframe::egui;
 use hidapi::HidApi;
 use logitech::{DeviceBattery, LogitechManager};
@@ -25,6 +28,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 const POPUP_ARG: &str = "--popup";
+const POPUP_QUIT_SIGNAL: &[u8] = b"QUIT";
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const RESCAN_EVERY_N_TICKS: u32 = 3; // 15초마다 새 기기/절전 해제 기기 재탐색
 
@@ -48,8 +52,18 @@ fn spawn_relaunch() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowAction {
+    None,
+    MinimizeToTray,
+    QuitApp,
+}
+
 /// 공통 도넛 게이지 카드 UI 렌더링 (상주 모드 & --popup 모드 공용)
-fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) {
+/// 상단에 마우스를 올리면 종료(×) / 최소화(−) 버튼을 표시
+fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) -> WindowAction {
+    let mut action = WindowAction::None;
+
     let panel_frame = egui::Frame::central_panel(ui.style())
         .fill(egui::Color32::from_rgb(13, 17, 23)) // 딥 다크 네이비 배경
         .corner_radius(16.0) // 둥근 카드 모서리
@@ -58,14 +72,34 @@ fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) {
     egui::CentralPanel::default()
         .frame(panel_frame)
         .show(ui, |ui| {
-            // 카드 영역 어디든 드래그해서 창 이동
-            let drag_resp = ui.interact(
-                ui.max_rect(),
-                ui.scope_id().with("window_drag"),
-                egui::Sense::drag(),
+            let card_rect = ui.max_rect();
+            let top_hover_zone = egui::Rect::from_min_size(
+                card_rect.min,
+                egui::vec2(card_rect.width(), 36.0),
             );
-            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            let show_controls = ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .is_some_and(|p| top_hover_zone.contains(p))
+            });
+
+            let mut over_control = false;
+            if show_controls {
+                let (btn_action, hovered) = draw_top_window_controls(ui, card_rect);
+                action = btn_action;
+                over_control = hovered;
+            }
+
+            // 컨트롤 버튼 위가 아닐 때만 카드 드래그로 창 이동
+            if !over_control {
+                let drag_resp = ui.interact(
+                    card_rect,
+                    ui.scope_id().with("window_drag"),
+                    egui::Sense::drag(),
+                );
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             }
 
             if devices.is_empty() {
@@ -89,6 +123,92 @@ fn render_battery_card(ui: &mut egui::Ui, devices: &[DeviceBattery]) {
                 });
             }
         });
+
+    action
+}
+
+/// 카드 좌상단 호버 컨트롤 버튼(종료 × / 최소화 −) 렌더링
+fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (WindowAction, bool) {
+    let radius = 6.5_f32;
+    let close_center = egui::pos2(card_rect.left() + 18.0, card_rect.top() + 16.0);
+    let min_center = egui::pos2(card_rect.left() + 38.0, card_rect.top() + 16.0);
+
+    let close_rect = egui::Rect::from_center_size(close_center, egui::vec2(16.0, 16.0));
+    let min_rect = egui::Rect::from_center_size(min_center, egui::vec2(16.0, 16.0));
+
+    let close_resp = ui
+        .interact(
+            close_rect,
+            ui.scope_id().with("win_close_btn"),
+            egui::Sense::click(),
+        )
+        .on_hover_text("종료");
+    let min_resp = ui
+        .interact(
+            min_rect,
+            ui.scope_id().with("win_min_btn"),
+            egui::Sense::click(),
+        )
+        .on_hover_text("최소화 (절전 모드)");
+
+    let painter = ui.painter();
+    let icon_color = egui::Color32::from_rgb(45, 20, 18);
+
+    // 1. 종료 버튼 (코랄 레드)
+    let close_fill = if close_resp.hovered() {
+        egui::Color32::from_rgb(255, 110, 102)
+    } else {
+        egui::Color32::from_rgb(255, 95, 86)
+    };
+    painter.circle_filled(close_center, radius, close_fill);
+    if close_resp.hovered() {
+        let d = 3.0;
+        let stroke = egui::Stroke::new(1.4, icon_color);
+        painter.line_segment(
+            [
+                egui::pos2(close_center.x - d, close_center.y - d),
+                egui::pos2(close_center.x + d, close_center.y + d),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(close_center.x + d, close_center.y - d),
+                egui::pos2(close_center.x - d, close_center.y + d),
+            ],
+            stroke,
+        );
+    }
+
+    // 2. 최소화 버튼 (앰버 옐로우)
+    let min_fill = if min_resp.hovered() {
+        egui::Color32::from_rgb(255, 204, 72)
+    } else {
+        egui::Color32::from_rgb(255, 189, 46)
+    };
+    painter.circle_filled(min_center, radius, min_fill);
+    if min_resp.hovered() {
+        let d = 3.2;
+        let stroke = egui::Stroke::new(1.5, icon_color);
+        painter.line_segment(
+            [
+                egui::pos2(min_center.x - d, min_center.y),
+                egui::pos2(min_center.x + d, min_center.y),
+            ],
+            stroke,
+        );
+    }
+
+    let hovered = close_resp.hovered() || min_resp.hovered();
+    let action = if close_resp.clicked() {
+        WindowAction::QuitApp
+    } else if min_resp.clicked() {
+        WindowAction::MinimizeToTray
+    } else {
+        WindowAction::None
+    };
+
+    (action, hovered)
 }
 
 /// 공통 HID++ 백그라운드 폴러 (상주 모드 & 저메모리 데몬 모드 공용)
@@ -108,7 +228,7 @@ fn spawn_hid_poller(
         let init_threshold = threshold.load(Ordering::Relaxed);
         let mut manager = LogitechManager::new();
         let mut notifier =
-            LowBatteryNotifier::new(init_threshold, init_threshold.saturating_add(10).min(100));
+            LowBatteryNotifier::new(init_threshold, reset_threshold_for(init_threshold));
         let mut prev_devices: Vec<DeviceBattery> = Vec::new();
         let mut has_published = false;
         let mut tick: u32 = 0;
@@ -202,7 +322,17 @@ impl eframe::App for ResidentApp {
             }
         }
 
-        render_battery_card(ui, &self.devices);
+        match render_battery_card(ui, &self.devices) {
+            WindowAction::MinimizeToTray => {
+                self.visible.store(false, Ordering::Relaxed);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            WindowAction::QuitApp => {
+                self.quitting.store(true, Ordering::Relaxed);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            WindowAction::None => {}
+        }
     }
 }
 
@@ -315,6 +445,7 @@ fn run_resident_app(initial_config: AppConfig) -> eframe::Result {
 enum DaemonEvent {
     Tray(TrayAction),
     BatteriesUpdated(Vec<DeviceBattery>),
+    PopupClosed { quit_app: bool },
 }
 
 struct LowMemoryDaemon {
@@ -353,11 +484,21 @@ impl LowMemoryDaemon {
 
         write_battery_state(&self.state_path, &self.latest_devices);
         if let Ok(exe) = std::env::current_exe()
-            && let Ok(child) = Command::new(exe)
+            && let Ok(mut child) = Command::new(exe)
                 .arg(POPUP_ARG)
                 .arg(&self.state_path)
+                .stdout(Stdio::piped())
                 .spawn()
         {
+            if let Some(mut stdout) = child.stdout.take() {
+                let proxy = self.proxy.clone();
+                thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = stdout.read_to_end(&mut buf);
+                    let quit_app = buf == POPUP_QUIT_SIGNAL;
+                    let _ = proxy.send_event(DaemonEvent::PopupClosed { quit_app });
+                });
+            }
             self.popup_child = Some(child);
         }
     }
@@ -422,6 +563,15 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 self.kill_popup();
                 self.running.store(false, Ordering::Relaxed);
                 event_loop.exit();
+            }
+            DaemonEvent::PopupClosed { quit_app } => {
+                if let Some(mut child) = self.popup_child.take() {
+                    let _ = child.wait();
+                }
+                if quit_app {
+                    self.running.store(false, Ordering::Relaxed);
+                    event_loop.exit();
+                }
             }
         }
     }
@@ -517,7 +667,18 @@ impl eframe::App for PopupApp {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
-        render_battery_card(ui, &self.devices);
+        match render_battery_card(ui, &self.devices) {
+            WindowAction::MinimizeToTray => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            WindowAction::QuitApp => {
+                let mut stdout = std::io::stdout().lock();
+                let _ = stdout.write_all(POPUP_QUIT_SIGNAL);
+                let _ = stdout.flush();
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            WindowAction::None => {}
+        }
     }
 }
 
@@ -531,7 +692,6 @@ fn run_popup_window(state_path: PathBuf) -> eframe::Result {
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
-            .with_taskbar(false)
             .with_visible(true),
         ..Default::default()
     };
