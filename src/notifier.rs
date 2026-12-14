@@ -18,6 +18,16 @@ impl LowBatteryNotifier {
         }
     }
 
+    /// 실행 중 저전력 알림 기준 % 변경 (0이면 알림 비활성화)
+    pub fn set_threshold(&mut self, threshold: u8) {
+        let clamped = threshold.min(100);
+        if self.threshold != clamped {
+            self.threshold = clamped;
+            self.reset_threshold = clamped.saturating_add(10).min(100);
+            self.notified_devices.clear();
+        }
+    }
+
     /// 특정 기기의 배터리 잔량을 확인하고, 조건 충족 시 OS 알림을 1회 발송
     pub fn check_and_notify(
         &mut self,
@@ -44,6 +54,10 @@ impl LowBatteryNotifier {
 
     /// 순수 상태 전이 로직 (알림을 보내야 하면 true 반환)
     fn should_notify(&mut self, device_id: &str, percentage: u8, is_charging: bool) -> bool {
+        if self.threshold == 0 {
+            return false;
+        }
+
         let already_notified = if let Some(flag) = self.notified_devices.get_mut(device_id) {
             flag
         } else {
@@ -96,6 +110,18 @@ mod tests {
         assert!(!notifier.should_notify("mouse", 80, true));
         assert!(notifier.should_notify("mouse", 19, false));
         assert!(!notifier.should_notify("keyboard", 14, false));
+    }
+
+    #[test]
+    fn supports_dynamic_threshold_and_disable() {
+        let mut notifier = LowBatteryNotifier::new(20, 30);
+        assert!(!notifier.should_notify("dev-1", 25, false));
+
+        notifier.set_threshold(30);
+        assert!(notifier.should_notify("dev-1", 25, false));
+
+        notifier.set_threshold(0); // 알림 끄기
+        assert!(!notifier.should_notify("dev-1", 5, false));
     }
 
     #[test]

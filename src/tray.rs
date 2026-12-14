@@ -1,37 +1,76 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use eframe::egui;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::config::{AppConfig, DEFAULT_LOW_BATTERY_THRESHOLD, THRESHOLD_PRESETS};
 use crate::logitech::DeviceBattery;
 
 const MENU_TOGGLE_ID: &str = "toggle";
+const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
+const MENU_THRESHOLD_PREFIX: &str = "threshold:";
 const MENU_QUIT_ID: &str = "quit";
 
 /// Windows 10/11 트레이 설정 유지를 위한 고정 GUID
 const WINDOWS_TRAY_GUID: u128 = 0x6e4a_8c1b_9f2d_4a3e_b5c6_7d8e_9f0a_1b2c;
 
+/// 트레이 아이콘 클릭 및 메뉴 선택 이벤트
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    ToggleWindow,
+    ToggleLowMemoryMode,
+    SetLowBatteryThreshold(u8),
+    Quit,
+}
+
 /// 시스템 트레이(macOS 메뉴바 / Windows 10·11 작업표시줄) 관리 구조체
 pub struct AppTray {
     tray_icon: TrayIcon,
-    visible: Arc<AtomicBool>,
-    quitting: Arc<AtomicBool>,
+    low_memory_item: CheckMenuItem,
+    threshold_items: Vec<(u8, CheckMenuItem)>,
 }
 
 impl AppTray {
-    /// 트레이 아이콘과 메뉴를 생성하고 클릭 이벤트 핸들러를 등록
+    /// 트레이 아이콘과 설정 메뉴를 생성하고 이벤트 콜백을 등록
     /// (macOS/Windows 모두 메인 스레드에서 호출해야 함)
-    pub fn new(ctx: egui::Context, initially_visible: bool) -> Result<Self, tray_icon::Error> {
-        let visible = Arc::new(AtomicBool::new(initially_visible));
-        let quitting = Arc::new(AtomicBool::new(false));
+    pub fn new(
+        config: AppConfig,
+        on_action: impl Fn(TrayAction) + Send + Sync + 'static,
+    ) -> Result<Self, tray_icon::Error> {
+        let on_action = Arc::new(on_action);
 
         let menu = Menu::new();
         let toggle_item = MenuItem::with_id(MENU_TOGGLE_ID, "열기 / 숨기기", true, None);
-        let quit_item = MenuItem::with_id(MENU_QUIT_ID, "종료", true, None);
         let _ = menu.append(&toggle_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
+
+        // 설정 서브메뉴
+        let settings_menu = Submenu::new("설정", true);
+        let low_memory_item = CheckMenuItem::with_id(
+            MENU_LOW_MEMORY_ID,
+            "저메모리 모드 (팝업 분리)",
+            true,
+            config.low_memory_mode,
+            None,
+        );
+        let _ = settings_menu.append(&low_memory_item);
+
+        // 저전력 OS 알림 기준 서브메뉴
+        let threshold_menu = Submenu::new("저전력 알림 기준", true);
+        let mut threshold_items = Vec::with_capacity(THRESHOLD_PRESETS.len());
+        for &pct in THRESHOLD_PRESETS {
+            let id = format!("{MENU_THRESHOLD_PREFIX}{pct}");
+            let label = threshold_label(pct);
+            let checked = config.low_battery_threshold == pct;
+            let item = CheckMenuItem::with_id(id, label, true, checked, None);
+            let _ = threshold_menu.append(&item);
+            threshold_items.push((pct, item));
+        }
+        let _ = settings_menu.append(&threshold_menu);
+        let _ = menu.append(&settings_menu);
+
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let quit_item = MenuItem::with_id(MENU_QUIT_ID, "종료", true, None);
         let _ = menu.append(&quit_item);
 
         let icon = create_tray_icon();
@@ -51,8 +90,7 @@ impl AppTray {
         let tray_icon = builder.build()?;
 
         // 1. 트레이 아이콘 좌클릭 → 팝업 창 토글
-        let click_ctx = ctx.clone();
-        let click_visible = Arc::clone(&visible);
+        let click_cb = Arc::clone(&on_action);
         TrayIconEvent::set_event_handler(Some(move |event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -60,41 +98,42 @@ impl AppTray {
                 ..
             } = event
             {
-                toggle_window(&click_ctx, &click_visible);
+                click_cb(TrayAction::ToggleWindow);
             }
         }));
 
-        // 2. 트레이 메뉴 항목 클릭 → 토글 또는 완전 종료
-        let menu_ctx = ctx;
-        let menu_visible = Arc::clone(&visible);
-        let menu_quitting = Arc::clone(&quitting);
+        // 2. 트레이 메뉴 항목 클릭 → 액션 전달
+        let menu_cb = on_action;
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            match event.id().as_ref() {
-                MENU_TOGGLE_ID => toggle_window(&menu_ctx, &menu_visible),
-                MENU_QUIT_ID => {
-                    menu_quitting.store(true, Ordering::Relaxed);
-                    menu_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                _ => {}
+            let id = event.id().as_ref();
+            if id == MENU_TOGGLE_ID {
+                menu_cb(TrayAction::ToggleWindow);
+            } else if id == MENU_LOW_MEMORY_ID {
+                menu_cb(TrayAction::ToggleLowMemoryMode);
+            } else if id == MENU_QUIT_ID {
+                menu_cb(TrayAction::Quit);
+            } else if let Some(rest) = id.strip_prefix(MENU_THRESHOLD_PREFIX)
+                && let Ok(pct) = rest.parse::<u8>()
+            {
+                menu_cb(TrayAction::SetLowBatteryThreshold(pct));
             }
         })));
 
         Ok(Self {
             tray_icon,
-            visible,
-            quitting,
+            low_memory_item,
+            threshold_items,
         })
     }
 
-    /// 팝업 창만 숨기고 앱은 백그라운드(트레이)에 유지
-    pub fn hide_window(&self, ctx: &egui::Context) {
-        self.visible.store(false, Ordering::Relaxed);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    pub fn set_low_memory_checked(&self, enabled: bool) {
+        self.low_memory_item.set_checked(enabled);
     }
 
-    /// 트레이 메뉴에서 '종료'를 눌렀는지 여부
-    pub fn is_quitting(&self) -> bool {
-        self.quitting.load(Ordering::Relaxed)
+    pub fn set_threshold_checked(&self, threshold: u8) {
+        for (pct, item) in &self.threshold_items {
+            item.set_checked(*pct == threshold);
+        }
     }
 
     /// 트레이 툴팁(macOS/Windows) 및 메뉴바 텍스트(macOS)에 연결된 모든 기기 배터리 반영
@@ -132,15 +171,13 @@ impl AppTray {
     }
 }
 
-/// 현재 창 표시 상태를 반전시키고 OS 창에 명령 전달
-fn toggle_window(ctx: &egui::Context, visible: &AtomicBool) {
-    let next = !visible.load(Ordering::Relaxed);
-    visible.store(next, Ordering::Relaxed);
-
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(next));
-    if next {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        ctx.request_repaint();
+fn threshold_label(pct: u8) -> String {
+    if pct == 0 {
+        "끄기".to_string()
+    } else if pct == DEFAULT_LOW_BATTERY_THRESHOLD {
+        format!("{pct}% (기본)")
+    } else {
+        format!("{pct}%")
     }
 }
 
