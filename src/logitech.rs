@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice, HidError};
@@ -17,8 +19,10 @@ const REPORT_ID_LONG: u8 = 0x11;
 const DIRECT_DEVICE_INDEX: u8 = 0xFF;
 const RECEIVER_SLOTS: std::ops::RangeInclusive<u8> = 0x01..=0x06;
 
-// 응답 패킷 식별용 Software ID (1..=15)
-const SW_ID: u8 = 0x0A;
+// G HUB/Options+가 주로 쓰는 0x01..=0x0A 대역을 피해 0x0B..=0x0F 순환 사용
+const SW_ID_MIN: u8 = 0x0B;
+const SW_ID_SPAN: u8 = 5; // 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
+static NEXT_SW_ID: AtomicU8 = AtomicU8::new(0);
 
 // HID++ 2.0 Feature IDs
 const FEATURE_DEVICE_NAME: u16 = 0x0005;
@@ -27,7 +31,11 @@ const FEATURE_BATTERY_VOLTAGE: u16 = 0x1001;
 const FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
-const READ_TIMEOUT: Duration = Duration::from_millis(1000);
+const READ_TIMEOUT: Duration = Duration::from_millis(600);
+const RETRY_DELAY: Duration = Duration::from_millis(35);
+const MAX_BATTERY_RETRIES: usize = 3;
+const MAX_CONSECUTIVE_FAILURES: u8 = 3;
+const MAX_DRAIN_PACKETS: usize = 64;
 
 /// 외부(main, UI, tray, notifier)에 전달할 단일 기기 배터리 정보
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +58,8 @@ struct LogicalDevice {
     device_index: u8,
     name: Arc<str>,
     battery_protocol: BatteryProtocol,
+    last_battery: Option<(u8, bool)>,
+    consecutive_failures: u8,
 }
 
 struct OpenedInterface {
@@ -114,7 +124,9 @@ impl LogitechManager {
             };
 
             // 1. 유선 직결 / 블루투스(0xFF) 우선 탐색
-            if let Some(dev) = probe_slot(&path, &iface.hid, DIRECT_DEVICE_INDEX, &iface.fallback_name) {
+            if let Some(dev) =
+                probe_slot(&path, &iface.hid, DIRECT_DEVICE_INDEX, &iface.fallback_name)
+            {
                 iface.is_direct = true;
                 iface.devices.push(dev);
             } else {
@@ -140,9 +152,11 @@ impl LogitechManager {
             let mut alive_devices = Vec::with_capacity(iface.devices.len());
             let mut any_write_error = false;
 
-            for dev in iface.devices.drain(..) {
-                match read_device_battery(&iface.hid, &dev) {
+            for mut dev in iface.devices.drain(..) {
+                match read_device_battery_with_retry(&iface.hid, &dev) {
                     Ok((percentage, is_charging)) => {
+                        dev.last_battery = Some((percentage, is_charging));
+                        dev.consecutive_failures = 0;
                         results.push(DeviceBattery {
                             id: dev.id.clone(),
                             name: dev.name.clone(),
@@ -155,7 +169,20 @@ impl LogitechManager {
                         any_write_error = true;
                     }
                     Err(_) => {
-                        // 절전 진입·전원 꺼짐 등: 목록에서 제외하고 다음 스캔 때 재탐색
+                        // G HUB 동시 통신 등으로 일시 실패한 경우 직전 정상 값을 유지
+                        dev.consecutive_failures = dev.consecutive_failures.saturating_add(1);
+                        if dev.consecutive_failures < MAX_CONSECUTIVE_FAILURES {
+                            if let Some((percentage, is_charging)) = dev.last_battery {
+                                results.push(DeviceBattery {
+                                    id: dev.id.clone(),
+                                    name: dev.name.clone(),
+                                    percentage,
+                                    is_charging,
+                                });
+                            }
+                            alive_devices.push(dev);
+                        }
+                        // 연속 실패 한도 초과(절전·전원 꺼짐) 시 목록에서 제외하고 다음 스캔 때 재탐색
                     }
                 }
             }
@@ -179,10 +206,11 @@ impl LogitechManager {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum HidppError {
     Io,
     ProtocolError,
+    InvalidData,
     Timeout,
 }
 
@@ -192,10 +220,26 @@ impl From<HidError> for HidppError {
     }
 }
 
+fn next_sw_id() -> u8 {
+    let n = NEXT_SW_ID.fetch_add(1, Ordering::Relaxed);
+    SW_ID_MIN + (n % SW_ID_SPAN)
+}
+
 fn is_logitech_hidpp_interface(vid: u16, usage_page: u16, usage: u16) -> bool {
     vid == LOGITECH_VID
         && ((usage_page == HIDPP_USAGE_PAGE_LEGACY && usage == HIDPP_USAGE_LONG_LEGACY)
             || (usage_page == HIDPP_USAGE_PAGE_MODERN && usage == HIDPP_USAGE_LONG_MODERN))
+}
+
+/// 이전 폴링 사이에 G HUB 등이 남긴 오래된 HID++ 입력 패킷 비우기
+fn drain_input_buffer(device: &HidDevice) {
+    let mut buf = [0u8; 20];
+    for _ in 0..MAX_DRAIN_PACKETS {
+        match device.read_timeout(&mut buf, 0) {
+            Ok(n) if n > 0 => continue,
+            _ => break,
+        }
+    }
 }
 
 fn probe_receiver_slots(path: &str, iface: &mut OpenedInterface) {
@@ -215,9 +259,19 @@ fn probe_slot(
     device_index: u8,
     fallback_name: &str,
 ) -> Option<LogicalDevice> {
-    // IRoot::getProtocolVersion (feature 0x00, func 0x01)으로 HID++ 2.0 이상 기기인지 확인
-    let ping = send_hidpp(hid, device_index, 0x00, 0x01, &[0x00, 0x00, 0xAA], PROBE_TIMEOUT).ok()?;
-    if ping[4] < 2 {
+    // IRoot::getProtocolVersion (feature 0x00, func 0x01): ping 에코 바이트(0x5A)까지 검증
+    const PING_BYTE: u8 = 0x5A;
+    let ping = send_hidpp(
+        hid,
+        device_index,
+        0x00,
+        0x01,
+        &[0x00, 0x00, PING_BYTE],
+        PROBE_TIMEOUT,
+        false,
+    )
+    .ok()?;
+    if ping[4] < 2 || ping[6] != PING_BYTE {
         return None;
     }
 
@@ -231,6 +285,8 @@ fn probe_slot(
         device_index,
         name: Arc::from(name),
         battery_protocol,
+        last_battery: None,
+        consecutive_failures: 0,
     })
 }
 
@@ -254,7 +310,15 @@ fn find_feature_index(
 ) -> Result<Option<u8>, HidppError> {
     let high = (feature_id >> 8) as u8;
     let low = (feature_id & 0xFF) as u8;
-    let resp = send_hidpp(hid, device_index, 0x00, 0x00, &[high, low], PROBE_TIMEOUT)?;
+    let resp = send_hidpp(
+        hid,
+        device_index,
+        0x00,
+        0x00,
+        &[high, low],
+        PROBE_TIMEOUT,
+        false,
+    )?;
 
     if resp[4] == 0 {
         Ok(None)
@@ -265,7 +329,16 @@ fn find_feature_index(
 
 fn read_device_name(hid: &HidDevice, device_index: u8) -> Option<String> {
     let feature_idx = find_feature_index(hid, device_index, FEATURE_DEVICE_NAME).ok()??;
-    let count_resp = send_hidpp(hid, device_index, feature_idx, 0x00, &[], PROBE_TIMEOUT).ok()?;
+    let count_resp = send_hidpp(
+        hid,
+        device_index,
+        feature_idx,
+        0x00,
+        &[],
+        PROBE_TIMEOUT,
+        false,
+    )
+    .ok()?;
     let total_len = count_resp[4] as usize;
     if total_len == 0 || total_len > 64 {
         return None;
@@ -274,7 +347,16 @@ fn read_device_name(hid: &HidDevice, device_index: u8) -> Option<String> {
     let mut bytes = Vec::with_capacity(total_len);
     while bytes.len() < total_len {
         let offset = bytes.len() as u8;
-        let chunk = send_hidpp(hid, device_index, feature_idx, 0x01, &[offset], PROBE_TIMEOUT).ok()?;
+        let chunk = send_hidpp(
+            hid,
+            device_index,
+            feature_idx,
+            0x01,
+            &[offset],
+            PROBE_TIMEOUT,
+            false,
+        )
+        .ok()?;
         let remaining = total_len - bytes.len();
         let take = remaining.min(16);
         bytes.extend_from_slice(&chunk[4..4 + take]);
@@ -287,24 +369,47 @@ fn read_device_name(hid: &HidDevice, device_index: u8) -> Option<String> {
     Some(name)
 }
 
+fn read_device_battery_with_retry(
+    hid: &HidDevice,
+    dev: &LogicalDevice,
+) -> Result<(u8, bool), HidppError> {
+    let mut last_err = HidppError::Timeout;
+    for attempt in 0..MAX_BATTERY_RETRIES {
+        match read_device_battery(hid, dev) {
+            Ok(reading) => return Ok(reading),
+            Err(HidppError::Io) => return Err(HidppError::Io),
+            Err(e) => {
+                last_err = e;
+                if attempt + 1 < MAX_BATTERY_RETRIES {
+                    thread::sleep(RETRY_DELAY);
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
 fn read_device_battery(hid: &HidDevice, dev: &LogicalDevice) -> Result<(u8, bool), HidppError> {
     match dev.battery_protocol {
         BatteryProtocol::Unified(idx) => {
-            let resp = send_hidpp(hid, dev.device_index, idx, 0x01, &[], READ_TIMEOUT)?;
-            Ok(parse_unified_battery(&resp))
+            let resp = send_hidpp(hid, dev.device_index, idx, 0x01, &[], READ_TIMEOUT, true)?;
+            parse_unified_battery(&resp).ok_or(HidppError::InvalidData)
         }
         BatteryProtocol::Status(idx) => {
-            let resp = send_hidpp(hid, dev.device_index, idx, 0x00, &[], READ_TIMEOUT)?;
-            Ok(parse_battery_status(&resp))
+            let resp = send_hidpp(hid, dev.device_index, idx, 0x00, &[], READ_TIMEOUT, true)?;
+            parse_battery_status(&resp).ok_or(HidppError::InvalidData)
         }
         BatteryProtocol::Voltage(idx) => {
-            let resp = send_hidpp(hid, dev.device_index, idx, 0x00, &[], READ_TIMEOUT)?;
-            Ok(parse_battery_voltage(&resp))
+            let resp = send_hidpp(hid, dev.device_index, idx, 0x00, &[], READ_TIMEOUT, true)?;
+            parse_battery_voltage(&resp).ok_or(HidppError::InvalidData)
         }
     }
 }
 
-/// HID++ 2.0 Long 패킷 송수신 (비동기 알림 패킷은 건너뛰고 내 요청의 응답만 수신)
+/// HID++ 2.0 Long 패킷 송수신
+/// - 요청 전 버퍼를 비워 G HUB 잔류 패킷 제거
+/// - 매 요청마다 SW_ID를 순환해 G HUB 응답과의 충돌 방지
+/// - `accept_any_sw_id`가 true면 같은 feature/function의 G HUB 응답·브로드캐스트도 재활용
 fn send_hidpp(
     device: &HidDevice,
     device_index: u8,
@@ -312,8 +417,12 @@ fn send_hidpp(
     function_id: u8,
     params: &[u8],
     timeout: Duration,
+    accept_any_sw_id: bool,
 ) -> Result<[u8; 20], HidppError> {
-    let func_and_sw = (function_id << 4) | (SW_ID & 0x0F);
+    let sw_id = next_sw_id();
+    let func_and_sw = (function_id << 4) | (sw_id & 0x0F);
+
+    drain_input_buffer(device);
 
     let mut req = [0u8; 20];
     req[0] = REPORT_ID_LONG;
@@ -346,29 +455,43 @@ fn send_hidpp(
             continue;
         }
 
-        // HID++ 1.0 에러 응답 (예: 빈 슬롯 / 오프라인 기기)
-        if resp[0] == REPORT_ID_SHORT && resp[2] == 0x8F {
+        // 내 요청에 대한 HID++ 1.0 에러 응답만 처리 (G HUB의 에러는 무시)
+        if is_matching_hidpp1_error(&resp, feature_index, func_and_sw) {
             return Err(HidppError::ProtocolError);
         }
 
-        // HID++ 2.0 에러 응답
+        // 내 요청에 대한 HID++ 2.0 에러 응답만 처리
         if resp[2] == 0xFF && resp[3] == feature_index && resp[4] == func_and_sw {
             return Err(HidppError::ProtocolError);
         }
 
         // 정상 응답 매칭
-        if resp[2] == feature_index && resp[3] == func_and_sw {
+        if resp[2] == feature_index
+            && (resp[3] == func_and_sw || (accept_any_sw_id && (resp[3] >> 4) == function_id))
+        {
             return Ok(resp);
         }
     }
 }
 
-/// 0x1004 Unified Battery 응답 파싱
-fn parse_unified_battery(resp: &[u8; 20]) -> (u8, bool) {
+fn is_matching_hidpp1_error(resp: &[u8; 20], feature_index: u8, func_and_sw: u8) -> bool {
+    resp[0] == REPORT_ID_SHORT
+        && resp[2] == 0x8F
+        && resp[3] == feature_index
+        && resp[4] == func_and_sw
+}
+
+/// 0x1004 Unified Battery 응답 파싱 (비정상/에러 응답은 None 반환)
+fn parse_unified_battery(resp: &[u8; 20]) -> Option<(u8, bool)> {
+    let status = resp[6];
+    if status >= 5 {
+        return None;
+    }
+
     let soc = resp[4];
-    let percentage = if soc > 0 {
-        soc.min(100)
-    } else {
+    let percentage = if (1..=100).contains(&soc) {
+        soc
+    } else if soc == 0 {
         // state_of_charge 미지원 시 battery_level 비트마스크 폴백
         let level_mask = resp[5];
         if (level_mask & 0x08) != 0 {
@@ -380,27 +503,38 @@ fn parse_unified_battery(resp: &[u8; 20]) -> (u8, bool) {
         } else if (level_mask & 0x01) != 0 {
             5
         } else {
-            0
+            // soc==0 && level_mask==0: 충돌/초기화 전 무효 응답
+            return None;
         }
+    } else {
+        return None;
     };
-    let is_charging = matches!(resp[6], 1..=4);
-    (percentage, is_charging)
+
+    let is_charging = matches!(status, 1..=4);
+    Some((percentage, is_charging))
 }
 
-/// 0x1000 Battery Status 응답 파싱
-fn parse_battery_status(resp: &[u8; 20]) -> (u8, bool) {
-    let percentage = resp[4].min(100);
-    let is_charging = matches!(resp[6], 1..=4);
-    (percentage, is_charging)
+/// 0x1000 Battery Status 응답 파싱 (비정상 0%/에러 응답은 None 반환)
+fn parse_battery_status(resp: &[u8; 20]) -> Option<(u8, bool)> {
+    let percentage = resp[4];
+    let status = resp[6];
+    if percentage == 0 || percentage > 100 || status >= 5 {
+        return None;
+    }
+    let is_charging = matches!(status, 1..=4);
+    Some((percentage, is_charging))
 }
 
-/// 0x1001 Battery Voltage 응답 파싱
-fn parse_battery_voltage(resp: &[u8; 20]) -> (u8, bool) {
+/// 0x1001 Battery Voltage 응답 파싱 (비정상 전압은 None 반환)
+fn parse_battery_voltage(resp: &[u8; 20]) -> Option<(u8, bool)> {
     let mv = u16::from_be_bytes([resp[4], resp[5]]);
+    if !(2000..=5000).contains(&mv) {
+        return None;
+    }
     let flags = resp[6];
     let is_charging = (flags & 0x80) != 0;
     let percentage = voltage_mv_to_percentage(mv);
-    (percentage, is_charging)
+    Some((percentage, is_charging))
 }
 
 /// 로지텍 Li-ion 배터리 전압(mV) → 잔량(%) 선형 보간 변환
@@ -447,43 +581,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_unified_battery_soc_and_charging() {
+    fn parses_unified_battery_and_rejects_zero_or_error() {
         let mut resp = [0u8; 20];
         resp[4] = 82;
         resp[6] = 1; // recharging
-        assert_eq!(parse_unified_battery(&resp), (82, true));
+        assert_eq!(parse_unified_battery(&resp), Some((82, true)));
 
         resp[4] = 0;
         resp[5] = 0x04; // good level fallback
         resp[6] = 0; // discharging
-        assert_eq!(parse_unified_battery(&resp), (70, false));
+        assert_eq!(parse_unified_battery(&resp), Some((70, false)));
+
+        // soc==0 && level_mask==0 (충돌/무효 패킷) → 거부
+        resp[5] = 0x00;
+        assert_eq!(parse_unified_battery(&resp), None);
+
+        // status >= 5 (에러 상태) → 거부
+        resp[4] = 50;
+        resp[6] = 5;
+        assert_eq!(parse_unified_battery(&resp), None);
     }
 
     #[test]
-    fn parses_battery_status_ignores_error_codes_as_charging() {
+    fn parses_battery_status_and_rejects_zero_or_error() {
         let mut resp = [0u8; 20];
         resp[4] = 45;
         resp[6] = 0;
-        assert_eq!(parse_battery_status(&resp), (45, false));
+        assert_eq!(parse_battery_status(&resp), Some((45, false)));
 
         resp[6] = 3; // full (plugged in)
-        assert_eq!(parse_battery_status(&resp), (45, true));
+        assert_eq!(parse_battery_status(&resp), Some((45, true)));
 
         resp[6] = 5; // invalid battery error
-        assert_eq!(parse_battery_status(&resp), (45, false));
+        assert_eq!(parse_battery_status(&resp), None);
+
+        resp[4] = 0; // 충돌로 0%가 들어온 경우 거부
+        resp[6] = 0;
+        assert_eq!(parse_battery_status(&resp), None);
     }
 
     #[test]
-    fn parses_battery_voltage_and_curve() {
+    fn parses_battery_voltage_and_rejects_invalid_mv() {
         let mut resp = [0u8; 20];
         let mv: u16 = 3989; // 80%
         resp[4..6].copy_from_slice(&mv.to_be_bytes());
         resp[6] = 0x80; // external power
-        assert_eq!(parse_battery_voltage(&resp), (80, true));
+        assert_eq!(parse_battery_voltage(&resp), Some((80, true)));
+
+        // 0 mV (충돌/빈 패킷) → 거부
+        resp[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert_eq!(parse_battery_voltage(&resp), None);
 
         assert_eq!(voltage_mv_to_percentage(4200), 100);
         assert_eq!(voltage_mv_to_percentage(3500), 0);
         assert_eq!(voltage_mv_to_percentage(3200), 0);
+    }
+
+    #[test]
+    fn matches_only_own_hidpp1_error_and_rotates_sw_id() {
+        let mut err_pkt = [0u8; 20];
+        err_pkt[0] = REPORT_ID_SHORT;
+        err_pkt[1] = 0x01;
+        err_pkt[2] = 0x8F;
+        err_pkt[3] = 0x05;
+        err_pkt[4] = 0x0B;
+
+        assert!(is_matching_hidpp1_error(&err_pkt, 0x05, 0x0B));
+        // G HUB의 다른 SW_ID(0x01) 에러는 무시해야 함
+        assert!(!is_matching_hidpp1_error(&err_pkt, 0x05, 0x0C));
+
+        for _ in 0..10 {
+            let id = next_sw_id();
+            assert!((0x0B..=0x0F).contains(&id));
+        }
     }
 
     #[test]

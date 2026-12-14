@@ -27,5 +27,13 @@
   - `src/gauge.rs`: `draw_rounded_arc`의 `points.clone()` 제거 및 `truncate_name`의 `Cow<'_, str>` 반환으로 프레임당 불필요한 힙 할당 축소
 - **릴리즈 빌드 최적화** (`Cargo.toml`): `[profile.release]`에 `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true` 적용
 
+### 버그 수정 (Logitech G HUB 동시 실행 충돌)
+- **G HUB 공존 안정화** (`src/logitech.rs`):
+  - 매 HID++ 요청 전 입력 버퍼 플러시(`drain_input_buffer`)로 G HUB 잔류 패킷 제거
+  - `SW_ID`를 G HUB 주 사용 대역(`0x01`~`0x0A`) 밖인 `0x0B`~`0x0F`로 순환하고, `0x8F` 에러 및 `getProtocolVersion` Ping 에코 바이트 엄격 매칭
+  - 충돌로 들어오는 비정상 `0%` / `0 mV` / 에러 상태(`status >= 5`) 패킷을 무효 처리하고 최대 3회 재시도
+  - 배터리 조회 시 같은 Feature/Function의 G HUB 응답·브로드캐스트 패킷도 정상 값이면 재활용
+  - 일시적 충돌 시 직전 정상 배터리 값을 최대 3회 폴링 동안 유지해 `0%` 튐·끊김 방지
+
 ### 테스트
-- `cargo test`: 경고 0개, 단위 테스트 6건 통과 (HID++ 인터페이스 매칭, 3종 배터리 프로토콜 파싱, 다중 기기 독립 히스테리시스 검증)
+- `cargo test`: 경고 0개, 단위 테스트 7건 통과 (HID++ 인터페이스 매칭, 3종 배터리 프로토콜 파싱 및 `0%`/`0 mV` 거부, `0x8F` 매칭·`SW_ID` 순환, 다중 기기 독립 히스테리시스 검증)
