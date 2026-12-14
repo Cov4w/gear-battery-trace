@@ -1,5 +1,6 @@
 mod gauge;
 mod logitech;
+mod notifier;
 
 use std::sync::mpsc;
 use std::thread;
@@ -8,9 +9,12 @@ use std::time::Duration;
 use eframe::egui;
 use hidapi::HidApi;
 use logitech::{BatteryInfo, LogitechMouse};
+use notifier::LowBatteryNotifier;
 
 const TARGET_PID: u16 = 0xC53F;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const LOW_BATTERY_THRESHOLD: u8 = 20;
+const NOTIFY_RESET_THRESHOLD: u8 = 30;
 
 /// 화면 상태를 들고 있을 앱 구조체
 struct BatteryApp {
@@ -77,9 +81,13 @@ fn spawn_battery_poller(tx: mpsc::Sender<BatteryInfo>, ctx: egui::Context) {
             return;
         };
 
+        let mut notifier = LowBatteryNotifier::new(LOW_BATTERY_THRESHOLD, NOTIFY_RESET_THRESHOLD);
+
         loop {
             match mouse.read_battery() {
                 Ok(info) => {
+                    notifier.check_and_notify("Logitech", info.percentage);
+
                     if tx.send(info).is_err() {
                         // 앱이 종료되어 rx가 드롭되면 스레드도 깔끔하게 종료
                         break;
