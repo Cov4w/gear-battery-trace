@@ -9,6 +9,10 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Write-Host "==> winget으로 Rustup을 설치합니다..." -ForegroundColor Cyan
         winget install -e --id Rustlang.Rustup --accept-package-agreements --accept-source-agreements
         $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Write-Host "[안내] Rustup 설치 완료 후 PowerShell을 새로 열어 이 스크립트를 한 번 더 실행해 주세요." -ForegroundColor Yellow
+            exit 0
+        }
     } else {
         Write-Host "https://rustup.rs 에서 rustup-init.exe를 다운로드해 설치한 뒤 다시 실행해 주세요." -ForegroundColor Red
         exit 1

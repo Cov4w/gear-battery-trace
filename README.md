@@ -42,7 +42,7 @@ cargo run
 ```powershell
 git clone https://github.com/Cov4w/gear-battery-trace.git
 cd gear-battery-trace
-.\scripts\setup.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 cargo run
 ```
 

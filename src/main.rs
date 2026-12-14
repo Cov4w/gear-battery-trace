@@ -138,6 +138,7 @@ fn main() -> eframe::Result {
             .with_decorations(false) // 상단 타이틀바(신호등 버튼) 제거
             .with_transparent(true) // 둥근 모서리 밖 배경 투명화
             .with_resizable(false) // 카드 크기 고정
+            .with_taskbar(false) // Windows 작업표시줄에 팝업 창 중복 표시 방지
             .with_visible(false), // 평소 백그라운드 상주 (트레이 클릭 시 토글)
         ..Default::default()
     };
