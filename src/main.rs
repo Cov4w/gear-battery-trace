@@ -1,6 +1,9 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod gauge;
 mod logitech;
 mod notifier;
+mod tray;
 
 use std::sync::mpsc;
 use std::thread;
@@ -10,6 +13,7 @@ use eframe::egui;
 use hidapi::HidApi;
 use logitech::{BatteryInfo, LogitechMouse};
 use notifier::LowBatteryNotifier;
+use tray::AppTray;
 
 const TARGET_PID: u16 = 0xC53F;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -20,6 +24,7 @@ const NOTIFY_RESET_THRESHOLD: u8 = 30;
 struct BatteryApp {
     info: Option<BatteryInfo>,
     rx: mpsc::Receiver<BatteryInfo>,
+    tray: AppTray,
 }
 
 /// eframe::App 트레이트 구현 (매 프레임마다 ui가 호출됨)
@@ -30,14 +35,21 @@ impl eframe::App for BatteryApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // 타이틀바가 없으므로 ESC 키로 창을 닫을 수 있게 처리
+        // 트레이의 '종료'가 아닌 일반 창 닫기(Cmd+W, Alt+F4)는 숨기기로 전환
+        if ui.input(|i| i.viewport().close_requested()) && !self.tray.is_quitting() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.tray.hide_window(ui.ctx());
+        }
+
+        // ESC 키를 누르면 앱 종료 대신 팝업 창만 숨김
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            self.tray.hide_window(ui.ctx());
         }
 
         // 백그라운드 스레드에서 새 배터리 정보가 도착했으면 꺼내서 갱신 (논블로킹)
         while let Ok(latest) = self.rx.try_recv() {
             self.info = Some(latest);
+            self.tray.update_battery("Logitech", latest.percentage);
         }
 
         let panel_frame = egui::Frame::central_panel(ui.style())
@@ -72,54 +84,78 @@ impl eframe::App for BatteryApp {
 /// 백그라운드 스레드에서 주기적으로 배터리를 읽어 채널로 전송
 fn spawn_battery_poller(tx: mpsc::Sender<BatteryInfo>, ctx: egui::Context) {
     thread::spawn(move || {
-        let Ok(api) = HidApi::new() else {
-            eprintln!("HidApi 초기화 실패");
-            return;
+        let mut api = match HidApi::new() {
+            Ok(api) => api,
+            Err(e) => {
+                eprintln!("HidApi 초기화 실패: {e}");
+                return;
+            }
         };
-        let Ok(mouse) = LogitechMouse::open(&api, TARGET_PID) else {
-            eprintln!("마우스 연결 실패");
-            return;
-        };
-
+        let mut mouse: Option<LogitechMouse> = None;
         let mut notifier = LowBatteryNotifier::new(LOW_BATTERY_THRESHOLD, NOTIFY_RESET_THRESHOLD);
 
         loop {
-            match mouse.read_battery() {
-                Ok(info) => {
-                    notifier.check_and_notify("Logitech", info.percentage);
-
-                    if tx.send(info).is_err() {
-                        // 앱이 종료되어 rx가 드롭되면 스레드도 깔끔하게 종료
-                        break;
+            // 아직 연결되지 않았으면 장치 목록을 새로고침하고 재연결 시도
+            if mouse.is_none() {
+                let _ = api.refresh_devices();
+                match LogitechMouse::open(&api, TARGET_PID) {
+                    Ok(m) => {
+                        eprintln!("마우스 연결 성공");
+                        mouse = Some(m);
                     }
-                    ctx.request_repaint(); // UI에 새 데이터로 다시 그리라고 알림
+                    Err(e) => eprintln!("마우스 연결 실패 (재시도 예정): {e}"),
                 }
-                Err(e) => eprintln!("배터리 읽기 실패: {e}"),
             }
+
+            if let Some(ref m) = mouse {
+                match m.read_battery() {
+                    Ok(info) => {
+                        notifier.check_and_notify("Logitech", info.percentage);
+
+                        if tx.send(info).is_err() {
+                            // 앱이 종료되어 rx가 드롭되면 스레드도 깔끔하게 종료
+                            break;
+                        }
+                        ctx.request_repaint(); // UI에 새 데이터로 다시 그리라고 알림
+                    }
+                    Err(e) => {
+                        eprintln!("배터리 읽기 실패 (재연결 예정): {e}");
+                        mouse = None;
+                    }
+                }
+            }
+
             thread::sleep(POLL_INTERVAL);
         }
     });
 }
 
 fn main() -> eframe::Result {
-    // 1. 타이틀바 없는 둥근 카드형 팝업 창 옵션 설정
+    // 1. 타이틀바 없는 둥근 카드형 팝업 창 옵션 설정 (시작 시 트레이에 숨김 상태)
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([240.0, 240.0])
             .with_decorations(false) // 상단 타이틀바(신호등 버튼) 제거
             .with_transparent(true) // 둥근 모서리 밖 배경 투명화
-            .with_resizable(false), // 카드 크기 고정
+            .with_resizable(false) // 카드 크기 고정
+            .with_visible(false), // 평소 백그라운드 상주 (트레이 클릭 시 토글)
         ..Default::default()
     };
 
-    // 2. GUI 이벤트 루프 실행 (창 생성 시 백그라운드 폴링 스레드 시작)
+    // 2. GUI 이벤트 루프 실행 (창 생성 시 트레이 아이콘 + 백그라운드 폴링 시작)
     eframe::run_native(
         "gear-battery-trace",
         options,
         Box::new(|cc| {
             let (tx, rx) = mpsc::channel();
             spawn_battery_poller(tx, cc.egui_ctx.clone());
-            Ok(Box::new(BatteryApp { info: None, rx }))
+
+            let tray = AppTray::new(cc.egui_ctx.clone(), false)?;
+            Ok(Box::new(BatteryApp {
+                info: None,
+                rx,
+                tray,
+            }))
         }),
     )
 }
