@@ -6,6 +6,7 @@ use crate::logitech::DeviceBattery;
 const MAX_COLUMNS: usize = 3;
 const GAUGE_CELL_SIZE: f32 = 228.0;
 const WINDOW_PADDING: f32 = 16.0;
+const TOP_CONTROLS_OFFSET: f32 = 14.0;
 
 const CARD_BG: egui::Color32 = egui::Color32::from_rgb(13, 17, 23);
 const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(48, 54, 61);
@@ -26,7 +27,7 @@ pub fn compute_window_size(device_count: usize) -> egui::Vec2 {
     let rows = count.div_ceil(MAX_COLUMNS);
     egui::vec2(
         cols as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING,
-        rows as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING,
+        rows as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING + TOP_CONTROLS_OFFSET,
     )
 }
 
@@ -120,6 +121,7 @@ pub fn render_battery_card(
                     ui.label("Searching for Logitech devices...");
                 });
             } else {
+                ui.add_space(TOP_CONTROLS_OFFSET);
                 ui.vertical_centered(|ui| {
                     for row in devices.chunks(MAX_COLUMNS) {
                         ui.horizontal(|ui| {
@@ -335,10 +337,10 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
 /// Windows / 기타 OS 스타일 우상단 캡션 버튼([ — ][ × ]) 렌더링
 #[cfg(not(target_os = "macos"))]
 fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (WindowAction, bool) {
-    let btn_w = 34.0_f32;
-    let btn_h = 26.0_f32;
-    let top_y = card_rect.top() + 4.0;
-    let right_x = card_rect.right() - 4.0;
+    let btn_w = 28.0_f32;
+    let btn_h = 22.0_f32;
+    let top_y = card_rect.top() + 2.0;
+    let right_x = card_rect.right() - 2.0;
 
     let close_rect =
         egui::Rect::from_min_size(egui::pos2(right_x - btn_w, top_y), egui::vec2(btn_w, btn_h));
@@ -371,11 +373,11 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
     } else {
         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
     };
-    painter.rect_filled(min_rect, 6.0, min_bg);
+    painter.rect_filled(min_rect, 5.0, min_bg);
     draw_minus_glyph(
         painter,
         min_rect.center(),
-        5.0,
+        4.5,
         egui::Stroke::new(1.3, default_glyph),
     );
 
@@ -385,7 +387,7 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
     } else {
         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
     };
-    painter.rect_filled(close_rect, 6.0, close_bg);
+    painter.rect_filled(close_rect, 5.0, close_bg);
     let close_stroke = egui::Stroke::new(
         1.3,
         if close_resp.hovered() {
@@ -394,7 +396,7 @@ fn draw_top_window_controls(ui: &mut egui::Ui, card_rect: egui::Rect) -> (Window
             default_glyph
         },
     );
-    draw_x_glyph(painter, close_rect.center(), 4.5, close_stroke);
+    draw_x_glyph(painter, close_rect.center(), 4.0, close_stroke);
 
     resolve_control_action(&close_resp, &min_resp)
 }
@@ -409,21 +411,21 @@ mod tests {
             compute_window_size(0),
             egui::vec2(
                 GAUGE_CELL_SIZE + WINDOW_PADDING,
-                GAUGE_CELL_SIZE + WINDOW_PADDING
+                GAUGE_CELL_SIZE + WINDOW_PADDING + TOP_CONTROLS_OFFSET
             )
         );
         assert_eq!(
             compute_window_size(3),
             egui::vec2(
                 3.0 * GAUGE_CELL_SIZE + WINDOW_PADDING,
-                GAUGE_CELL_SIZE + WINDOW_PADDING
+                GAUGE_CELL_SIZE + WINDOW_PADDING + TOP_CONTROLS_OFFSET
             )
         );
         assert_eq!(
             compute_window_size(4),
             egui::vec2(
                 3.0 * GAUGE_CELL_SIZE + WINDOW_PADDING,
-                2.0 * GAUGE_CELL_SIZE + WINDOW_PADDING
+                2.0 * GAUGE_CELL_SIZE + WINDOW_PADDING + TOP_CONTROLS_OFFSET
             )
         );
     }
