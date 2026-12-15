@@ -9,8 +9,8 @@ use crate::config::reset_threshold_for;
 use crate::logitech::{DeviceBattery, LogitechManager};
 use crate::notifier::LowBatteryNotifier;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(5);
-const RESCAN_EVERY_N_TICKS: u32 = 3; // 15초마다 새 기기/절전 해제 기기 재탐색
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
+const RESCAN_EVERY_N_TICKS: u32 = 4; // 12초마다 새 기기/절전 해제 기기 재탐색
 
 /// 공통 HID++ 백그라운드 폴러 (상주 모드 & 저메모리 데몬 모드 공용)
 pub fn spawn_hid_poller(

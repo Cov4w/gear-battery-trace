@@ -28,8 +28,11 @@ static NEXT_SW_ID: AtomicU8 = AtomicU8::new(0);
 const ROOT_FEATURE_INDEX: u8 = 0x00;
 const FUNC_GET_FEATURE: u8 = 0x00;
 const FUNC_GET_PROTOCOL_VERSION: u8 = 0x01;
+const HIDPP1_DEVICE_CONNECTION_EVENT: u8 = 0x41;
+const HIDPP1_LINK_NOT_ESTABLISHED: u8 = 0x40;
 const HIDPP1_ERROR_TAG: u8 = 0x8F;
 const HIDPP2_ERROR_FEATURE: u8 = 0xFF;
+const HIDPP_ERR_RESOURCE_ERROR: u8 = 0x09; // 무선 기기 오프라인/응답 불가
 
 // HID++ 2.0 Feature IDs
 const FEATURE_DEVICE_NAME: u16 = 0x0005;
@@ -38,10 +41,10 @@ const FEATURE_BATTERY_VOLTAGE: u16 = 0x1001;
 const FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
-const READ_TIMEOUT: Duration = Duration::from_millis(600);
+const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const RETRY_DELAY: Duration = Duration::from_millis(35);
 const MAX_BATTERY_RETRIES: usize = 3;
-const MAX_CONSECUTIVE_FAILURES: u8 = 3;
+const MAX_CONSECUTIVE_FAILURES: u8 = 1;
 const MAX_DRAIN_PACKETS: usize = 64;
 
 /// 외부(main, UI, tray, notifier)에 전달할 단일 기기 배터리 정보
@@ -180,8 +183,11 @@ impl LogitechManager {
                     Err(HidppError::Io) => {
                         any_write_error = true;
                     }
+                    Err(HidppError::DeviceOffline) => {
+                        // 수신기가 명시적으로 기기 오프라인(0x09 / 0x41 링크 끊김)을 보고 → 즉시 제외
+                    }
                     Err(_) => {
-                        // G HUB 동시 통신 등으로 일시 실패한 경우 직전 정상 값을 유지
+                        // 일시적 타임아웃·충돌 시 허용 횟수 내에서 직전 정상 값 유지
                         dev.consecutive_failures = dev.consecutive_failures.saturating_add(1);
                         if dev.consecutive_failures < MAX_CONSECUTIVE_FAILURES {
                             if let Some((percentage, is_charging)) = dev.last_battery {
@@ -216,6 +222,7 @@ impl LogitechManager {
 #[derive(Debug, PartialEq, Eq)]
 enum HidppError {
     Io,
+    DeviceOffline,
     ProtocolError,
     InvalidData,
     Timeout,
@@ -238,15 +245,22 @@ fn is_logitech_hidpp_interface(vid: u16, usage_page: u16, usage: u16) -> bool {
             || (usage_page == HIDPP_USAGE_PAGE_MODERN && usage == HIDPP_USAGE_LONG_MODERN))
 }
 
-/// 이전 폴링 사이에 G HUB 등이 남긴 오래된 HID++ 입력 패킷 비우기
-fn drain_input_buffer(device: &HidDevice) {
+/// 이전 폴링 사이에 쌓인 HID++ 입력 패킷 비우기
+/// - 비우는 도중 대상 기기의 최신 연결 이벤트(0x41)가 '링크 끊김'이면 true 반환
+fn drain_input_buffer(device: &HidDevice, device_index: u8) -> bool {
     let mut buf = [0u8; 20];
+    let mut saw_disconnect = false;
     for _ in 0..MAX_DRAIN_PACKETS {
         match device.read_timeout(&mut buf, 0) {
-            Ok(n) if n > 0 => continue,
+            Ok(n) if n > 0 => {
+                if let Some(connected) = parse_device_connection_event(&buf, device_index) {
+                    saw_disconnect = !connected;
+                }
+            }
             _ => break,
         }
     }
+    saw_disconnect
 }
 
 fn probe_receiver_slots(path: &str, iface: &mut OpenedInterface) {
@@ -384,7 +398,7 @@ fn read_device_battery_with_retry(
     for attempt in 0..MAX_BATTERY_RETRIES {
         match read_device_battery(hid, dev) {
             Ok(reading) => return Ok(reading),
-            Err(HidppError::Io) => return Err(HidppError::Io),
+            Err(err @ (HidppError::Io | HidppError::DeviceOffline)) => return Err(err),
             Err(e) => {
                 last_err = e;
                 if attempt + 1 < MAX_BATTERY_RETRIES {
@@ -429,7 +443,9 @@ fn send_hidpp(
     let sw_id = next_sw_id();
     let func_and_sw = (function_id << 4) | (sw_id & 0x0F);
 
-    drain_input_buffer(device);
+    if drain_input_buffer(device, device_index) && accept_any_sw_id {
+        return Err(HidppError::DeviceOffline);
+    }
 
     let mut req = [0u8; 20];
     req[0] = REPORT_ID_LONG;
@@ -462,14 +478,19 @@ fn send_hidpp(
             continue;
         }
 
+        // 수신기의 무선 링크 끊김 알림(0x41) 수신 시 즉시 오프라인 처리
+        if parse_device_connection_event(&resp, device_index) == Some(false) {
+            return Err(HidppError::DeviceOffline);
+        }
+
         // 내 요청에 대한 HID++ 1.0 에러 응답만 처리 (G HUB의 에러는 무시)
         if is_matching_hidpp1_error(&resp, feature_index, func_and_sw) {
-            return Err(HidppError::ProtocolError);
+            return Err(classify_hidpp_error(resp[5]));
         }
 
         // 내 요청에 대한 HID++ 2.0 에러 응답만 처리
         if resp[2] == HIDPP2_ERROR_FEATURE && resp[3] == feature_index && resp[4] == func_and_sw {
-            return Err(HidppError::ProtocolError);
+            return Err(classify_hidpp_error(resp[5]));
         }
 
         // 정상 응답 매칭
@@ -481,8 +502,29 @@ fn send_hidpp(
     }
 }
 
+fn classify_hidpp_error(error_code: u8) -> HidppError {
+    if error_code == HIDPP_ERR_RESOURCE_ERROR {
+        HidppError::DeviceOffline
+    } else {
+        HidppError::ProtocolError
+    }
+}
+
+/// HID++ 1.0 Device Connection(0x41) 알림 파싱: Some(true)=연결됨, Some(false)=링크 끊김
+fn parse_device_connection_event(resp: &[u8; 20], device_index: u8) -> Option<bool> {
+    if (resp[0] == REPORT_ID_SHORT || resp[0] == REPORT_ID_LONG)
+        && resp[1] == device_index
+        && resp[2] == HIDPP1_DEVICE_CONNECTION_EVENT
+    {
+        let link_lost = (resp[4] & HIDPP1_LINK_NOT_ESTABLISHED) != 0;
+        Some(!link_lost)
+    } else {
+        None
+    }
+}
+
 fn is_matching_hidpp1_error(resp: &[u8; 20], feature_index: u8, func_and_sw: u8) -> bool {
-    resp[0] == REPORT_ID_SHORT
+    (resp[0] == REPORT_ID_SHORT || resp[0] == REPORT_ID_LONG)
         && resp[2] == HIDPP1_ERROR_TAG
         && resp[3] == feature_index
         && resp[4] == func_and_sw
@@ -654,13 +696,36 @@ mod tests {
         err_pkt[4] = 0x0B;
 
         assert!(is_matching_hidpp1_error(&err_pkt, 0x05, 0x0B));
+        // Long Report(0x11)로 오는 0x8F 에러도 매칭해야 함
+        err_pkt[0] = REPORT_ID_LONG;
+        assert!(is_matching_hidpp1_error(&err_pkt, 0x05, 0x0B));
         // G HUB의 다른 SW_ID(0x01) 에러는 무시해야 함
         assert!(!is_matching_hidpp1_error(&err_pkt, 0x05, 0x0C));
+
+        assert_eq!(
+            classify_hidpp_error(HIDPP_ERR_RESOURCE_ERROR),
+            HidppError::DeviceOffline
+        );
+        assert_eq!(classify_hidpp_error(0x02), HidppError::ProtocolError);
 
         for _ in 0..10 {
             let id = next_sw_id();
             assert!((0x0B..=0x0F).contains(&id));
         }
+    }
+
+    #[test]
+    fn detects_device_connection_disconnect_events() {
+        let mut pkt = [0u8; 20];
+        pkt[0] = REPORT_ID_SHORT;
+        pkt[1] = 0x01;
+        pkt[2] = HIDPP1_DEVICE_CONNECTION_EVENT;
+        pkt[4] = HIDPP1_LINK_NOT_ESTABLISHED;
+        assert_eq!(parse_device_connection_event(&pkt, 0x01), Some(false));
+        assert_eq!(parse_device_connection_event(&pkt, 0x02), None);
+
+        pkt[4] = 0x00;
+        assert_eq!(parse_device_connection_event(&pkt, 0x01), Some(true));
     }
 
     #[test]
