@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice, HidError};
 
-use crate::device::{BatteryCache, BatteryProvider, DeviceBattery, product_name_or};
+use crate::device::{
+    BatteryCache, BatteryProvider, DeviceBattery, product_name_or, retry_transient,
+};
 
 const RAZER_VID: u16 = 0x1532;
 const RAZER_REPORT_LEN: usize = 90;
@@ -187,20 +189,12 @@ fn read_battery_and_charging_with_retry(
     hid: &HidDevice,
     tx_id: u8,
 ) -> Result<(u8, bool), RazerError> {
-    let mut last_err = RazerError::Offline;
-    for attempt in 0..MAX_READ_RETRIES {
-        match read_battery_and_charging(hid, tx_id) {
-            Ok(reading) => return Ok(reading),
-            Err(RazerError::Io) => return Err(RazerError::Io),
-            Err(e) => {
-                last_err = e;
-                if attempt + 1 < MAX_READ_RETRIES {
-                    thread::sleep(RETRY_DELAY);
-                }
-            }
-        }
-    }
-    Err(last_err)
+    retry_transient(
+        MAX_READ_RETRIES,
+        RETRY_DELAY,
+        |err| matches!(err, RazerError::Io),
+        || read_battery_and_charging(hid, tx_id),
+    )
 }
 
 fn read_battery_and_charging(hid: &HidDevice, tx_id: u8) -> Result<(u8, bool), RazerError> {
@@ -348,9 +342,7 @@ mod tests {
     #[test]
     #[ignore = "실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트 (cargo test probe_real_razer -- --ignored --nocapture)"]
     fn probe_real_razer_devices() {
-        let api = HidApi::new().expect("HidApi 초기화 실패");
-        #[cfg(target_os = "macos")]
-        api.set_open_exclusive(false);
+        let api = crate::device::open_hid_api().expect("HidApi 초기화 실패");
         let mut manager = RazerManager::new();
         manager.scan(&api);
         let devices = manager.read_all();

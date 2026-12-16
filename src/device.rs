@@ -1,6 +1,8 @@
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
-use hidapi::{DeviceInfo, HidApi};
+use hidapi::{DeviceInfo, HidApi, HidError};
 
 /// 앱 전역(poller, UI, tray, notifier, config)에서 공용으로 사용하는 기기 배터리 정보
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +18,33 @@ pub trait BatteryProvider: Send {
     fn scan(&mut self, api: &HidApi);
     fn read_all(&mut self) -> Vec<DeviceBattery>;
     fn device_count(&self) -> usize;
+}
+
+/// macOS 공유 열기 설정이 적용된 HidApi 초기화 헬퍼
+/// (Razer 등 마우스 인터페이스 열기 시 macOS 커서 독점 방지)
+pub fn open_hid_api() -> Result<HidApi, HidError> {
+    let api = HidApi::new()?;
+    #[cfg(target_os = "macos")]
+    api.set_open_exclusive(false);
+    Ok(api)
+}
+
+/// 치명적 오류가 아닌 일시적 통신 충돌에 대해 짧은 지연 후 최대 `max_attempts`회 재시도
+pub fn retry_transient<T, E>(
+    max_attempts: usize,
+    delay: Duration,
+    is_fatal: impl Fn(&E) -> bool,
+    mut op: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if is_fatal(&err) || attempt + 1 >= attempts => return Err(err),
+            Err(_) => thread::sleep(delay),
+        }
+    }
+    unreachable!("attempts >= 1 guarantees loop returns")
 }
 
 /// 일시적 통신 충돌(G HUB / Synapse 공존 등) 시 직전 정상 배터리 값을 유예 유지하는 캐시
@@ -86,5 +115,34 @@ mod tests {
         let mut cache = BatteryCache::new(1);
         cache.record_success((60, false));
         assert_eq!(cache.record_transient_failure(), (None, false));
+    }
+
+    #[test]
+    fn retry_transient_retries_non_fatal_and_stops_on_fatal() {
+        let mut calls = 0;
+        let res = retry_transient(
+            3,
+            Duration::ZERO,
+            |e: &&str| *e == "fatal",
+            || {
+                calls += 1;
+                if calls < 3 { Err("busy") } else { Ok(42) }
+            },
+        );
+        assert_eq!(res, Ok(42));
+        assert_eq!(calls, 3);
+
+        let mut fatal_calls = 0;
+        let res: Result<u8, &str> = retry_transient(
+            3,
+            Duration::ZERO,
+            |e| *e == "fatal",
+            || {
+                fatal_calls += 1;
+                Err("fatal")
+            },
+        );
+        assert_eq!(res, Err("fatal"));
+        assert_eq!(fatal_calls, 1);
     }
 }

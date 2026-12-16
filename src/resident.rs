@@ -138,8 +138,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 TrayAction::SetLowBatteryThreshold(pct) => {
                     cb_threshold.store(pct, Ordering::Relaxed);
                     if let Ok(mut cfg) = cb_config.lock() {
-                        cfg.low_battery_threshold = pct;
-                        cfg.save();
+                        cfg.set_low_battery_threshold(pct);
                     }
                     if let Ok(mut pending) = cb_pending.lock() {
                         *pending = Some(pct);
@@ -148,8 +147,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 }
                 TrayAction::ToggleLowMemoryMode => {
                     if let Ok(mut cfg) = cb_config.lock() {
-                        cfg.low_memory_mode = !cfg.low_memory_mode;
-                        cfg.save();
+                        cfg.toggle_low_memory_mode();
                     }
                     crate::spawn_relaunch();
                     cb_quitting.store(true, Ordering::Relaxed);

@@ -51,6 +51,17 @@ impl AppConfig {
         let _ = fs::write(path, self.serialize());
     }
 
+    pub fn set_low_battery_threshold(&mut self, pct: u8) {
+        self.low_battery_threshold = pct.min(100);
+        self.save();
+    }
+
+    pub fn toggle_low_memory_mode(&mut self) -> bool {
+        self.low_memory_mode = !self.low_memory_mode;
+        self.save();
+        self.low_memory_mode
+    }
+
     fn parse(content: &str) -> Self {
         let mut cfg = Self::default();
         for line in content.lines() {

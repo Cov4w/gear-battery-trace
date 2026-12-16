@@ -3,10 +3,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use hidapi::HidApi;
-
 use crate::config::reset_threshold_for;
-use crate::device::{BatteryProvider, DeviceBattery};
+use crate::device::{BatteryProvider, DeviceBattery, open_hid_api};
 use crate::logitech::LogitechManager;
 use crate::notifier::LowBatteryNotifier;
 use crate::razer::RazerManager;
@@ -26,15 +24,13 @@ pub fn spawn_hid_poller(
     on_update: impl Fn(Vec<DeviceBattery>) + Send + 'static,
 ) {
     thread::spawn(move || {
-        let mut api = match HidApi::new() {
+        let mut api = match open_hid_api() {
             Ok(api) => api,
             Err(e) => {
                 eprintln!("HidApi 초기화 실패: {e}");
                 return;
             }
         };
-        #[cfg(target_os = "macos")]
-        api.set_open_exclusive(false);
         let init_threshold = threshold.load(Ordering::Relaxed);
         let mut providers = create_providers();
         let mut notifier =

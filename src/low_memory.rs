@@ -124,18 +124,16 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 self.toggle_popup();
             }
             DaemonEvent::Tray(TrayAction::SetLowBatteryThreshold(pct)) => {
-                self.config.low_battery_threshold = pct;
-                self.config.save();
+                self.config.set_low_battery_threshold(pct);
                 self.threshold.store(pct, Ordering::Relaxed);
                 if let Some(ref tray) = self.tray {
                     tray.set_threshold_checked(pct);
                 }
             }
             DaemonEvent::Tray(TrayAction::ToggleLowMemoryMode) => {
-                self.config.low_memory_mode = !self.config.low_memory_mode;
-                self.config.save();
+                let low_memory_mode = self.config.toggle_low_memory_mode();
                 if let Some(ref tray) = self.tray {
-                    tray.set_low_memory_checked(self.config.low_memory_mode);
+                    tray.set_low_memory_checked(low_memory_mode);
                 }
                 self.kill_popup();
                 self.running.store(false, Ordering::Relaxed);

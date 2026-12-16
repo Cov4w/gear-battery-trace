@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice, HidError};
 
-use crate::device::{BatteryCache, BatteryProvider, DeviceBattery, product_name_or};
+use crate::device::{
+    BatteryCache, BatteryProvider, DeviceBattery, product_name_or, retry_transient,
+};
 
 const LOGITECH_VID: u16 = 0x046D;
 
@@ -267,14 +268,12 @@ fn probe_slot(
 ) -> Option<LogicalDevice> {
     // IRoot::getProtocolVersion (feature 0x00, func 0x01): ping 에코 바이트(0x5A)까지 검증
     const PING_BYTE: u8 = 0x5A;
-    let ping = send_hidpp(
+    let ping = send_probe(
         hid,
         device_index,
         ROOT_FEATURE_INDEX,
         FUNC_GET_PROTOCOL_VERSION,
         &[0x00, 0x00, PING_BYTE],
-        PROBE_TIMEOUT,
-        false,
     )
     .ok()?;
     if ping[4] < 2 || ping[6] != PING_BYTE {
@@ -315,14 +314,12 @@ fn find_feature_index(
 ) -> Result<Option<u8>, HidppError> {
     let high = (feature_id >> 8) as u8;
     let low = (feature_id & 0xFF) as u8;
-    let resp = send_hidpp(
+    let resp = send_probe(
         hid,
         device_index,
         ROOT_FEATURE_INDEX,
         FUNC_GET_FEATURE,
         &[high, low],
-        PROBE_TIMEOUT,
-        false,
     )?;
 
     if resp[4] == 0 {
@@ -334,16 +331,7 @@ fn find_feature_index(
 
 fn read_device_name(hid: &HidDevice, device_index: u8) -> Option<String> {
     let feature_idx = find_feature_index(hid, device_index, FEATURE_DEVICE_NAME).ok()??;
-    let count_resp = send_hidpp(
-        hid,
-        device_index,
-        feature_idx,
-        0x00,
-        &[],
-        PROBE_TIMEOUT,
-        false,
-    )
-    .ok()?;
+    let count_resp = send_probe(hid, device_index, feature_idx, 0x00, &[]).ok()?;
     let total_len = count_resp[4] as usize;
     if total_len == 0 || total_len > 64 {
         return None;
@@ -352,16 +340,7 @@ fn read_device_name(hid: &HidDevice, device_index: u8) -> Option<String> {
     let mut bytes = Vec::with_capacity(total_len);
     while bytes.len() < total_len {
         let offset = bytes.len() as u8;
-        let chunk = send_hidpp(
-            hid,
-            device_index,
-            feature_idx,
-            0x01,
-            &[offset],
-            PROBE_TIMEOUT,
-            false,
-        )
-        .ok()?;
+        let chunk = send_probe(hid, device_index, feature_idx, 0x01, &[offset]).ok()?;
         let remaining = total_len - bytes.len();
         let take = remaining.min(16);
         bytes.extend_from_slice(&chunk[4..4 + take]);
@@ -378,37 +357,64 @@ fn read_device_battery_with_retry(
     hid: &HidDevice,
     dev: &LogicalDevice,
 ) -> Result<(u8, bool), HidppError> {
-    let mut last_err = HidppError::Timeout;
-    for attempt in 0..MAX_BATTERY_RETRIES {
-        match read_device_battery(hid, dev) {
-            Ok(reading) => return Ok(reading),
-            Err(err @ (HidppError::Io | HidppError::DeviceOffline)) => return Err(err),
-            Err(e) => {
-                last_err = e;
-                if attempt + 1 < MAX_BATTERY_RETRIES {
-                    thread::sleep(RETRY_DELAY);
-                }
-            }
-        }
-    }
-    Err(last_err)
+    retry_transient(
+        MAX_BATTERY_RETRIES,
+        RETRY_DELAY,
+        |err| matches!(err, HidppError::Io | HidppError::DeviceOffline),
+        || read_device_battery(hid, dev),
+    )
 }
 
 fn read_device_battery(hid: &HidDevice, dev: &LogicalDevice) -> Result<(u8, bool), HidppError> {
     match dev.battery_protocol {
         BatteryProtocol::Unified(idx) => {
-            let resp = send_hidpp(hid, dev.device_index, idx, 0x01, &[], READ_TIMEOUT, true)?;
+            let resp = send_battery_query(hid, dev.device_index, idx, 0x01)?;
             parse_unified_battery(&resp).ok_or(HidppError::InvalidData)
         }
         BatteryProtocol::Status(idx) => {
-            let resp = send_hidpp(hid, dev.device_index, idx, 0x00, &[], READ_TIMEOUT, true)?;
+            let resp = send_battery_query(hid, dev.device_index, idx, 0x00)?;
             parse_battery_status(&resp).ok_or(HidppError::InvalidData)
         }
         BatteryProtocol::Voltage(idx) => {
-            let resp = send_hidpp(hid, dev.device_index, idx, 0x00, &[], READ_TIMEOUT, true)?;
+            let resp = send_battery_query(hid, dev.device_index, idx, 0x00)?;
             parse_battery_voltage(&resp).ok_or(HidppError::InvalidData)
         }
     }
+}
+
+fn send_probe(
+    device: &HidDevice,
+    device_index: u8,
+    feature_index: u8,
+    function_id: u8,
+    params: &[u8],
+) -> Result<[u8; 20], HidppError> {
+    send_hidpp(
+        device,
+        device_index,
+        feature_index,
+        function_id,
+        params,
+        PROBE_TIMEOUT,
+        false,
+    )
+}
+
+fn send_battery_query(
+    device: &HidDevice,
+    device_index: u8,
+    feature_index: u8,
+    function_id: u8,
+) -> Result<[u8; 20], HidppError> {
+    send_hidpp(
+        device,
+        device_index,
+        feature_index,
+        function_id,
+        &[],
+        READ_TIMEOUT,
+        true,
+    )
 }
 
 /// HID++ 2.0 Long 패킷 송수신

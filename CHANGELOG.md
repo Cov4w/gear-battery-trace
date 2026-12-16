@@ -33,13 +33,14 @@
 ### 리팩터링 (도메인 분리 및 프로바이더 추상화)
 - **브랜드 독립 도메인 모듈 신설** (`src/device.rs`):
   - `DeviceBattery`를 `logitech.rs`에서 분리해 전 모듈의 브랜드 결합 제거
-  - `BatteryProvider` 트레이트 및 공용 `BatteryCache`·`product_name_or` 헬퍼 통합
-- **폴러 일반화** (`src/poller.rs`, `src/logitech.rs`, `src/razer.rs`):
-  - `Vec<Box<dyn BatteryProvider>>` 기반 순회로 확장성 개선 및 `api.refresh_devices()`를 폴러에서 1회만 호출하도록 통합
+  - `BatteryProvider` 트레이트 및 공용 `BatteryCache`·`product_name_or`·`open_hid_api`·`retry_transient` 헬퍼 통합
+- **폴러·프로토콜·설정 호출부 정리** (`src/poller.rs`, `src/logitech.rs`, `src/razer.rs`, `src/config.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - `Vec<Box<dyn BatteryProvider>>` 기반 순회 및 `api.refresh_devices()` 단일 호출 통합
+  - `logitech.rs`의 7-인자 `send_hidpp` 호출부를 `send_probe` / `send_battery_query`로 단순화하고 `AppConfig` 변경·저장 메서드 캡슐화
 
 ### 테스트
 - `cargo clippy --all-targets`: 경고 0개
-- `cargo test`: 경고 0개, 단위 테스트 23건 통과 (`BatteryCache`, `Razer` 리포트/CRC, `Logitech` HID++, 설정/상태 직렬화, UI/트레이 포매팅 등)
+- `cargo test`: 경고 0개, 단위 테스트 24건 통과 (`retry_transient`, `BatteryCache`, `Razer` 리포트/CRC, `Logitech` HID++, 설정/상태 직렬화, UI/트레이 포매팅 등)
 - 실제 기기 수동 테스트 (`probe_real_razer_devices`): `Razer DeathAdder V3 HyperSpeed` 정상 조회 확인
 
 ---
