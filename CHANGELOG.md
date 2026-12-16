@@ -17,10 +17,15 @@
 - **문서 업데이트** (`README.md`, `rust-study-guide.html`):
   - Razer 지원 기기·권한 안내·테스트 명령어 및 최신 아키텍처 반영
 
-### 버그 수정 (Windows 트레이 툴팁 미갱신)
+### 버그 수정 (Windows 트레이 툴팁 · UI · macOS HID 공유 모드)
 - **Windows 트레이 툴팁 갱신 수정** (`src/tray.rs`):
   - `tray-icon 0.28.0` Windows `set_tooltip()`의 `NIF_GUID` 누락 버그를 회피하기 위해 `.with_guid()` 제거
   - `NOTIFYICONDATAW.szTip` 127 UTF-16 제한을 초과하지 않도록 `truncate_utf16()` 말줄임 처리 및 갱신 실패 로깅 추가
+- **macOS Razer 연결 시 마우스 포인터 멈춤 수정** (`Cargo.toml`, `src/poller.rs`, `src/razer.rs`):
+  - `hidapi`에 `macos-shared-device` feature 활성화 및 `api.set_open_exclusive(false)` 명시로 마우스 HID 인터페이스(`0x0001/0x0002`) 독점(Seize) 방지
+- **장치 검색 중 창 드래그 불가 및 Windows 하얀 모서리 수정** (`src/ui.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - 검색 중 문구를 `Label::selectable(false)`로 변경하고 `window_drag` 인터랙션을 본문 뒤에 배치해 검색 중에도 드래그 이동 가능
+  - Windows 타깃에서 `.with_transparent(false)`, `card_clear_color() = CARD_BG`, `CARD_CORNER_RADIUS = 0.0` 적용해 OpenGL 투명 모서리 하얀 빈 영역 제거
 
 ### 빌드 / 배포 개선
 - **Windows 단독 실행 `.exe` 정적 CRT 링크** (`.cargo/config.toml`): Windows MSVC 타깃에 `-C target-feature=+crt-static`을 기본 적용해 `VCRUNTIME140.dll` 없이도 배포 가능

@@ -14,6 +14,23 @@ const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(22, 27, 34);
 const DIALOG_BORDER: egui::Color32 = egui::Color32::from_rgb(56, 64, 74);
 const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(139, 148, 158);
 
+// Windows OpenGL(glow)에서는 투명 둥근 모서리 바깥쪽이 하얗게 비칠 수 있어 직각 불투명 카드 사용
+#[cfg(target_os = "windows")]
+const CARD_CORNER_RADIUS: f32 = 0.0;
+#[cfg(not(target_os = "windows"))]
+const CARD_CORNER_RADIUS: f32 = 16.0;
+
+pub fn card_clear_color() -> [f32; 4] {
+    #[cfg(target_os = "windows")]
+    {
+        egui::Rgba::from(CARD_BG).to_array()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAction {
     None,
@@ -39,7 +56,7 @@ pub fn card_native_options(
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(initial_size)
         .with_decorations(false)
-        .with_transparent(true)
+        .with_transparent(!cfg!(target_os = "windows"))
         .with_resizable(false)
         .with_visible(visible);
 
@@ -73,7 +90,7 @@ pub fn render_battery_card(
 
     let panel_frame = egui::Frame::central_panel(ui.style())
         .fill(CARD_BG)
-        .corner_radius(16.0)
+        .corner_radius(CARD_CORNER_RADIUS)
         .stroke(egui::Stroke::new(1.0, CARD_BORDER));
 
     egui::CentralPanel::default()
@@ -104,21 +121,11 @@ pub fn render_battery_card(
                 over_control = hovered;
             }
 
-            // 컨트롤 버튼 위가 아닐 때만 카드 드래그로 창 이동
-            if !over_control {
-                let drag_resp = ui.interact(
-                    card_rect,
-                    ui.scope_id().with("window_drag"),
-                    egui::Sense::drag(),
-                );
-                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-            }
-
             if devices.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Searching for wireless devices...");
+                    ui.add(
+                        egui::Label::new("Searching for wireless devices...").selectable(false),
+                    );
                 });
             } else {
                 ui.add_space(TOP_CONTROLS_OFFSET);
@@ -136,6 +143,19 @@ pub fn render_battery_card(
                         });
                     }
                 });
+            }
+
+            // 컨트롤 버튼 위가 아닐 때만 카드 어디든 드래그해서 창 이동
+            // (검색 중 문구 위에서도 동작하도록 본문 렌더링 뒤에 배치)
+            if !over_control {
+                let drag_resp = ui.interact(
+                    card_rect,
+                    ui.scope_id().with("window_drag"),
+                    egui::Sense::drag(),
+                );
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             }
         });
 
@@ -160,7 +180,7 @@ fn draw_quit_confirm_overlay(
     let mut action = WindowAction::None;
     ui.painter().rect_filled(
         card_rect,
-        16.0,
+        CARD_CORNER_RADIUS,
         egui::Color32::from_rgba_unmultiplied(10, 14, 20, 220),
     );
 

@@ -17,7 +17,8 @@ use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    WindowAction, card_native_options, compute_window_size, render_battery_card, sync_window_size,
+    WindowAction, card_clear_color, card_native_options, compute_window_size, render_battery_card,
+    sync_window_size,
 };
 
 pub const POPUP_ARG: &str = "--popup";
@@ -225,7 +226,7 @@ struct PopupApp {
 
 impl eframe::App for PopupApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::TRANSPARENT.to_array()
+        card_clear_color()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

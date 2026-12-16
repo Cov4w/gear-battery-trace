@@ -33,6 +33,8 @@ pub fn spawn_hid_poller(
                 return;
             }
         };
+        #[cfg(target_os = "macos")]
+        api.set_open_exclusive(false);
         let init_threshold = threshold.load(Ordering::Relaxed);
         let mut providers = create_providers();
         let mut notifier =

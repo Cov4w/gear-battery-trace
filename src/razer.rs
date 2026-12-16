@@ -349,6 +349,8 @@ mod tests {
     #[ignore = "실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트 (cargo test probe_real_razer -- --ignored --nocapture)"]
     fn probe_real_razer_devices() {
         let api = HidApi::new().expect("HidApi 초기화 실패");
+        #[cfg(target_os = "macos")]
+        api.set_open_exclusive(false);
         let mut manager = RazerManager::new();
         manager.scan(&api);
         let devices = manager.read_all();
