@@ -6,8 +6,10 @@
 
 ## 주요 기능
 
-- **로지텍 범용 HID++ 2.0 & 다중 기기 자동 탐지**: 단일 수신기·PID에 묶이지 않고 Logitech VID(`0x046D`)의 모든 HID++ 2.0 기기(USB 유선·블루투스 직결 및 LIGHTSPEED / Unifying / Bolt 수신기 슬롯)를 자동 스캔합니다.
-- **Logitech G HUB 동시 실행 안정화**: 요청 전 입력 버퍼 플러시, `SW_ID` 순환(`0x0B`~`0x0F`), 비정상 응답 필터링 및 재시도로 G HUB와 함께 실행해도 안정적으로 동작합니다.
+- **멀티 브랜드 무선 기기 자동 탐지 (Logitech & Razer)**:
+  - **Logitech**: VID(`0x046D`)의 모든 HID++ 2.0 기기(USB 유선·블루투스 직결 및 LIGHTSPEED / Unifying / Bolt 수신기 슬롯) 자동 스캔
+  - **Razer**: VID(`0x1532`)의 90바이트 HID Feature Report 무선 마우스(HyperSpeed 동글·유선 연결) 자동 스캔 및 Transaction ID(`0x1F` → `0x3F` → `0xFF`) 자동 탐색
+- **공식 소프트웨어 공존 안정화 (G HUB & Synapse)**: 입력 버퍼 플러시, `SW_ID` 순환(`0x0B`~`0x0F`), 비정상 응답 필터링, 최대 3회 재시도 및 연속 실패 3회 미만 시 직전 정상 값 유지로 G HUB / Synapse 동시 실행 시에도 안정적으로 동작합니다.
 - **270° 오픈형 도넛 게이지 다중 카드 UI**: 연결된 기기 수에 맞춰 최대 3열 그리드로 배치되며, 상단 호버 시 OS 스타일(macOS 신호등 / Windows 캡션 버튼) 최소화·종료 컨트롤과 종료 확인 오버레이를 제공합니다.
 - **저메모리 모드 (팝업 프로세스 분리)**: 평소 백그라운드에서는 GUI/GPU 컨텍스트 없이 `winit` 최소 이벤트 루프·트레이·폴러만 상주하고, 아이콘 클릭 시에만 `--popup` 서브프로세스를 띄워 닫을 때 GPU 메모리를 즉시 반환합니다.
 - **저전력 OS 알림 (히스테리시스 & 설정 저장)**: 트레이 우클릭 메뉴에서 알림 기준(`끄기` / `10%`~`50%`, 기본 `20%`)과 저메모리 모드를 변경·영구 저장할 수 있으며, 기준 `+10%` 이상 회복 전까지 기기별 중복 알림을 방지합니다.
@@ -20,8 +22,9 @@
 | 브랜드 | 연결 방식 / 수신기 | VID | 프로토콜 (자동 감지) |
 | --- | --- | --- | --- |
 | Logitech | LIGHTSPEED / Unifying / Bolt 수신기 (`0x01`~`0x06`), 유선·Bluetooth 직결 (`0xFF`) | `0x046D` | HID++ 2.0 (`0x1004` Unified Battery, `0x1000` Battery Status, `0x1001` Battery Voltage) |
+| Razer | HyperSpeed 2.4GHz 동글 / USB 유선 연결 (무선 마우스) | `0x1532` | 90바이트 HID Feature Report (`Class 0x07`, `0x80` 배터리 / `0x84` 충전 상태, TxID `0x1F`/`0x3F`/`0xFF`) |
 
-> 추후 Razer, Pulsar 등 멀티 브랜드 자동 탐지로 확장할 예정입니다.
+> macOS에서 Razer 등 USB HID 장치를 조회하려면 `시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링`에 터미널(또는 실행 앱) 권한을 허용해야 합니다. 추후 Pulsar 등 추가 브랜드도 확장할 예정입니다.
 
 ---
 
@@ -53,11 +56,14 @@ cargo run
 # 크기·속도 최적화된 릴리즈 빌드 (Windows에서는 콘솔 창 자동 숨김)
 cargo build --release
 
-# 단위 테스트 실행 (HID++ 파싱, 히스테리시스, 설정/상태 직렬화, UI/트레이 포매팅 등)
+# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, 히스테리시스, 설정/상태 직렬화, UI/트레이 포매팅 등)
 cargo test
 
+# 실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트
+cargo test probe_real_razer -- --ignored --nocapture
+
 # 실제 OS 알림 수동 테스트
-cargo test -- --ignored --nocapture
+cargo test send_real_os_notification -- --ignored --nocapture
 ```
 
 ---
@@ -94,7 +100,8 @@ gear-battery-trace/
     ├── main.rs           # CLI 인자(`--popup`) 분기 및 실행 모드 진입점
     ├── config.rs         # 사용자 설정 영구 저장 및 저메모리 모드 배터리 스냅샷 직렬화
     ├── logitech.rs       # Logitech HID++ 2.0 기기 스캔, 프로토콜 자동 감지 및 배터리 조회
-    ├── poller.rs         # 공통 백그라운드 HID++ 폴링 스레드 및 알림 연동
+    ├── razer.rs          # Razer 90바이트 HID Feature Report 기기 스캔 및 배터리/충전 조회
+    ├── poller.rs         # 공통 백그라운드 멀티 브랜드(Logitech/Razer) 폴링 스레드 및 알림 연동
     ├── resident.rs       # 상주 모드 (단일 프로세스 eframe + 트레이)
     ├── low_memory.rs     # 저메모리 트레이 데몬(winit) 및 --popup 서브프로세스
     ├── ui.rs             # 다중 기기 카드 UI, OS별 상단 호버 컨트롤, 종료 확인 오버레이
@@ -112,4 +119,5 @@ gear-battery-trace/
 - [x] 백그라운드 주기 폴링, 자동 재연결 및 저메모리 모드(트레이 데몬 + `--popup` 분리)
 - [x] 기기별 저전력 OS 알림, 히스테리시스 중복 방지 및 트레이 설정 메뉴(영구 저장)
 - [x] macOS 메뉴바 / Windows 10·11 시스템 트레이 연동
-- [ ] Razer / Pulsar 등 멀티 브랜드 무선 기기 지원
+- [x] Razer 무선 마우스(90바이트 HID Feature Report) 자동 탐지 및 Synapse 공존 대응
+- [ ] Pulsar 등 추가 브랜드 및 BLE GATT 배터리 서비스 지원

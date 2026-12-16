@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-12-16
+
+### 기능 확장 (Razer 무선 마우스 지원)
+- **Razer 90바이트 HID Feature Report 지원** (`src/razer.rs`):
+  - VID `0x1532` 전체 스캔 및 Transaction ID(`0x1F` → `0x3F` → `0xFF`) 자동 탐색으로 다양한 Razer 무선 마우스(HyperSpeed 동글·유선 연결) 지원
+  - `Class 0x07` / `0x80`(배터리 잔량 0~255 → 0~100% 변환), `0x84`(충전 상태) 및 XOR CRC 검증 구현
+  - **Razer Synapse 동시 실행 대응**: 일시적 `Protocol`/`Offline` 오류 시 35ms 간격 최대 3회 재시도, 연속 실패 3회 미만까지 `BatteryCache`로 직전 정상 배터리 값 유지
+- **멀티 브랜드 통합 폴링** (`src/poller.rs`, `src/main.rs`, `src/ui.rs`):
+  - `LogitechManager`와 `RazerManager`를 하나의 폴링 루프에서 통합 스캔·조회 (복수 브랜드·복수 마우스 동시 표시)
+  - 대기 문구를 브랜드 중립 문구(`Searching for wireless devices...`)로 변경
+- **문서 업데이트** (`README.md`, `rust-study-guide.html`):
+  - Razer 지원 기기·권한 안내·테스트 명령어 및 최신 아키텍처 반영
+
+### 테스트
+- `cargo test`: 경고 0개, 단위 테스트 22건 통과 (`Razer` 리포트/CRC, `BatteryCache` 일시 실패 유예, `Logitech` HID++, 설정/상태 직렬화, UI/트레이 포매팅 등)
+- 실제 기기 수동 테스트 (`probe_real_razer_devices`): `Razer DeathAdder V3 HyperSpeed` 정상 조회 확인
+
+---
+
 ## 2026-12-14
 
 ### 기능 확장 (로지텍 범용 HID++ 2.0 & 다중 기기 지원)
