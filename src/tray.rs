@@ -11,8 +11,8 @@ const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
 const MENU_THRESHOLD_PREFIX: &str = "threshold:";
 const MENU_QUIT_ID: &str = "quit";
 
-/// Windows 10/11 트레이 설정 유지를 위한 고정 GUID
-const WINDOWS_TRAY_GUID: u128 = 0x6e4a_8c1b_9f2d_4a3e_b5c6_7d8e_9f0a_1b2c;
+/// Windows NOTIFYICONDATAW.szTip 최대 길이 (NUL 종단 문자 제외 127 UTF-16 코드 유닛)
+const MAX_TOOLTIP_UTF16_UNITS: usize = 127;
 
 /// 트레이 아이콘 클릭 및 메뉴 선택 이벤트
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,12 +74,13 @@ impl AppTray {
         let _ = menu.append(&quit_item);
 
         let icon = create_tray_icon();
+        // 참고: tray-icon 0.28.0 Windows 구현의 set_tooltip()은 NIF_GUID를 전달하지 않아
+        // with_guid() 사용 시 툴팁 갱신이 실패하므로 GUID 없이 등록함
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false) // 좌클릭: 창 토글, 우클릭: 컨텍스트 메뉴
-            .with_tooltip("gear-battery-trace")
-            .with_autosave_name("gear-battery-trace") // macOS 메뉴바 위치 기억
-            .with_guid(WINDOWS_TRAY_GUID); // Windows 10/11 트레이 아이콘 설정 기억
+            .with_tooltip("gear-battery-trace (기기 검색 중...)")
+            .with_autosave_name("gear-battery-trace"); // macOS 메뉴바 위치 기억
 
         // macOS는 템플릿 아이콘(라이트/다크 자동 반전), Windows는 컬러 아이콘 사용
         #[cfg(target_os = "macos")]
@@ -129,7 +130,9 @@ impl AppTray {
 
     /// 트레이 툴팁(macOS/Windows) 및 메뉴바 텍스트(macOS)에 연결된 모든 기기 배터리 반영
     pub fn update_batteries(&self, devices: &[DeviceBattery]) {
-        let _ = self.tray_icon.set_tooltip(Some(format_tooltip(devices)));
+        if let Err(e) = self.tray_icon.set_tooltip(Some(format_tooltip(devices))) {
+            eprintln!("트레이 툴팁 갱신 실패: {e}");
+        }
         self.tray_icon.set_title(Some(format_title(devices)));
     }
 }
@@ -152,14 +155,36 @@ fn format_tooltip(devices: &[DeviceBattery]) -> String {
         return "gear-battery-trace (연결된 기기 없음)".to_string();
     }
 
-    devices
+    let raw = devices
         .iter()
         .map(|d| {
             let suffix = if d.is_charging { " ⚡" } else { "" };
             format!("{}: {}%{suffix}", d.name, d.percentage)
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+
+    truncate_utf16(&raw, MAX_TOOLTIP_UTF16_UNITS)
+}
+
+fn truncate_utf16(text: &str, max_units: usize) -> String {
+    if text.encode_utf16().count() <= max_units {
+        return text.to_string();
+    }
+
+    let mut out = String::new();
+    let mut units = 0;
+    let limit = max_units.saturating_sub(1); // 말줄임표('…', 1 UTF-16 unit) 자리 확보
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if units + len > limit {
+            break;
+        }
+        out.push(ch);
+        units += len;
+    }
+    out.push('…');
+    out
 }
 
 fn format_title(devices: &[DeviceBattery]) -> String {
@@ -274,5 +299,13 @@ mod tests {
             sample_device("D", 50, false),
         ];
         assert_eq!(format_title(&four), " 30% (4)");
+
+        // Windows NOTIFYICONDATAW.szTip 127 UTF-16 제한 준수 검증
+        let many: Vec<DeviceBattery> = (1..=6)
+            .map(|i| sample_device(&format!("Razer DeathAdder V3 HyperSpeed #{i}"), 50, true))
+            .collect();
+        let tooltip = format_tooltip(&many);
+        assert!(tooltip.encode_utf16().count() <= MAX_TOOLTIP_UTF16_UNITS);
+        assert!(tooltip.ends_with('…'));
     }
 }

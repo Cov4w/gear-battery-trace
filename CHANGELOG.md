@@ -17,6 +17,11 @@
 - **문서 업데이트** (`README.md`, `rust-study-guide.html`):
   - Razer 지원 기기·권한 안내·테스트 명령어 및 최신 아키텍처 반영
 
+### 버그 수정 (Windows 트레이 툴팁 미갱신)
+- **Windows 트레이 툴팁 갱신 수정** (`src/tray.rs`):
+  - `tray-icon 0.28.0` Windows `set_tooltip()`의 `NIF_GUID` 누락 버그를 회피하기 위해 `.with_guid()` 제거
+  - `NOTIFYICONDATAW.szTip` 127 UTF-16 제한을 초과하지 않도록 `truncate_utf16()` 말줄임 처리 및 갱신 실패 로깅 추가
+
 ### 테스트
 - `cargo test`: 경고 0개, 단위 테스트 22건 통과 (`Razer` 리포트/CRC, `BatteryCache` 일시 실패 유예, `Logitech` HID++, 설정/상태 직렬화, UI/트레이 포매팅 등)
 - 실제 기기 수동 테스트 (`probe_real_razer_devices`): `Razer DeathAdder V3 HyperSpeed` 정상 조회 확인
