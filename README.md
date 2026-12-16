@@ -13,7 +13,7 @@
 - **270° 오픈형 도넛 게이지 다중 카드 UI**: 연결된 기기 수에 맞춰 최대 3열 그리드로 배치되며, 상단 호버 시 OS 스타일(macOS 신호등 / Windows 캡션 버튼) 최소화·종료 컨트롤과 종료 확인 오버레이를 제공합니다.
 - **저메모리 모드 (팝업 프로세스 분리)**: 평소 백그라운드에서는 GUI/GPU 컨텍스트 없이 `winit` 최소 이벤트 루프·트레이·폴러만 상주하고, 아이콘 클릭 시에만 `--popup` 서브프로세스를 띄워 닫을 때 GPU 메모리를 즉시 반환합니다.
 - **저전력 OS 알림 (히스테리시스 & 설정 저장)**: 트레이 우클릭 메뉴에서 알림 기준(`끄기` / `10%`~`50%`, 기본 `20%`)과 저메모리 모드를 변경·영구 저장할 수 있으며, 기준 `+10%` 이상 회복 전까지 기기별 중복 알림을 방지합니다.
-- **크로스플랫폼 지원**: macOS(메뉴바 템플릿 아이콘 & 잔량 요약 표시) 및 Windows 10/11(작업표시줄 트레이 & 고정 GUID) 지원.
+- **크로스플랫폼 지원**: macOS(메뉴바 템플릿 아이콘 & 잔량 요약 표시) 및 Windows 10/11(작업표시줄 트레이 툴팁 기기별 잔량 표시 & 정적 CRT 단독 `.exe` 빌드) 지원.
 
 ---
 
@@ -53,7 +53,8 @@ cargo run
 ### 릴리즈 빌드 및 테스트
 
 ```bash
-# 크기·속도 최적화된 릴리즈 빌드 (Windows에서는 콘솔 창 자동 숨김)
+# 크기·속도 최적화된 릴리즈 빌드
+# (Windows에서는 콘솔 창 자동 숨김 + .cargo/config.toml의 +crt-static으로 단독 실행 .exe 생성)
 cargo build --release
 
 # 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, 히스테리시스, 설정/상태 직렬화, UI/트레이 포매팅 등)
@@ -90,6 +91,8 @@ cargo test send_real_os_notification -- --ignored --nocapture
 
 ```text
 gear-battery-trace/
+├── .cargo/
+│   └── config.toml       # Windows MSVC 빌드 시 CRT 정적 링크(+crt-static) 설정
 ├── Cargo.toml            # 의존성 및 릴리즈 최적화 설정 (eframe, hidapi, notify-rust, tray-icon, winit)
 ├── CHANGELOG.md          # 기능 추가·성능 최적화·버그 수정 이력
 ├── rust-toolchain.toml   # Rust stable 툴체인 고정
