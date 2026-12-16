@@ -1,0 +1,4 @@
+# Windows MSVC 빌드 시 VCRUNTIME140.dll 등 C 런타임을 .exe 안에 정적 링크해
+# 별도 재배포 패키지 없이 단일 실행 파일로 배포할 수 있도록 설정
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
