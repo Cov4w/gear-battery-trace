@@ -13,7 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
-use crate::logitech::DeviceBattery;
+use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{

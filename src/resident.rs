@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 use eframe::egui;
 
 use crate::config::AppConfig;
-use crate::logitech::DeviceBattery;
+use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{

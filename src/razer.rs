@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice, HidError};
 
-use crate::logitech::DeviceBattery;
+use crate::device::{BatteryCache, BatteryProvider, DeviceBattery, product_name_or};
 
 const RAZER_VID: u16 = 0x1532;
 const RAZER_REPORT_LEN: usize = 90;
@@ -42,35 +42,6 @@ impl From<HidError> for RazerError {
     }
 }
 
-#[derive(Default)]
-struct BatteryCache {
-    last_battery: Option<(u8, bool)>,
-    consecutive_failures: u8,
-}
-
-impl BatteryCache {
-    /// 폴링 결과를 반영해 (표시할 배터리 값, 기기 유지 여부)를 반환
-    fn apply(&mut self, outcome: Result<(u8, bool), RazerError>) -> (Option<(u8, bool)>, bool) {
-        match outcome {
-            Ok(reading) => {
-                self.last_battery = Some(reading);
-                self.consecutive_failures = 0;
-                (Some(reading), true)
-            }
-            Err(RazerError::Io) => (None, false),
-            Err(RazerError::Offline | RazerError::Protocol) => {
-                // Synapse 동시 통신 등으로 일시 실패한 경우 직전 정상 값을 유지
-                self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-                if self.consecutive_failures < MAX_CONSECUTIVE_FAILURES {
-                    (self.last_battery, true)
-                } else {
-                    (None, false)
-                }
-            }
-        }
-    }
-}
-
 struct OpenedRazerDevice {
     id: Arc<str>,
     name: Arc<str>,
@@ -90,8 +61,10 @@ impl RazerManager {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
-    pub fn scan(&mut self, api: &mut HidApi) {
+impl BatteryProvider for RazerManager {
+    fn scan(&mut self, api: &HidApi) {
         let mut seen_paths = HashSet::new();
         let mut tracked_keys: HashSet<(u16, String)> = self
             .devices
@@ -132,12 +105,7 @@ impl RazerManager {
                 continue;
             };
 
-            let name = info
-                .product_string()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Razer")
-                .to_string();
+            let name = product_name_or(info, "Razer");
 
             let id = Arc::from(format!("razer:{:04X}:{path}", info.product_id()));
             tracked_keys.insert(device_key.clone());
@@ -149,7 +117,7 @@ impl RazerManager {
                     device_key,
                     hid,
                     tx_id,
-                    cache: BatteryCache::default(),
+                    cache: BatteryCache::new(MAX_CONSECUTIVE_FAILURES),
                 },
             );
         }
@@ -158,13 +126,18 @@ impl RazerManager {
         self.devices.retain(|path, _| seen_paths.contains(path));
     }
 
-    pub fn read_all(&mut self) -> Vec<DeviceBattery> {
+    fn read_all(&mut self) -> Vec<DeviceBattery> {
         let mut results = Vec::new();
         let mut dead_paths = Vec::new();
 
         for (path, dev) in &mut self.devices {
-            let outcome = read_battery_and_charging_with_retry(&dev.hid, dev.tx_id);
-            let (reading, keep_alive) = dev.cache.apply(outcome);
+            let (reading, keep_alive) = match read_battery_and_charging_with_retry(&dev.hid, dev.tx_id) {
+                Ok(reading) => (Some(dev.cache.record_success(reading)), true),
+                Err(RazerError::Io) => (None, false),
+                Err(RazerError::Offline | RazerError::Protocol) => {
+                    dev.cache.record_transient_failure()
+                }
+            };
             if let Some((percentage, is_charging)) = reading {
                 results.push(DeviceBattery {
                     id: dev.id.clone(),
@@ -186,7 +159,7 @@ impl RazerManager {
         results
     }
 
-    pub fn device_count(&self) -> usize {
+    fn device_count(&self) -> usize {
         self.devices.len()
     }
 }
@@ -373,44 +346,11 @@ mod tests {
     }
 
     #[test]
-    fn retains_last_battery_on_transient_failures_until_threshold() {
-        let mut cache = BatteryCache::default();
-
-        assert_eq!(cache.apply(Ok((76, false))), (Some((76, false)), true));
-        // 1~2회 일시 충돌은 직전 정상 값 유지
-        assert_eq!(
-            cache.apply(Err(RazerError::Protocol)),
-            (Some((76, false)), true)
-        );
-        assert_eq!(
-            cache.apply(Err(RazerError::Offline)),
-            (Some((76, false)), true)
-        );
-        // 중간에 다시 성공하면 실패 카운터 초기화
-        assert_eq!(cache.apply(Ok((75, true))), (Some((75, true)), true));
-
-        // 3회 연속 실패 시 오프라인으로 판단해 제거
-        assert_eq!(
-            cache.apply(Err(RazerError::Offline)),
-            (Some((75, true)), true)
-        );
-        assert_eq!(
-            cache.apply(Err(RazerError::Offline)),
-            (Some((75, true)), true)
-        );
-        assert_eq!(cache.apply(Err(RazerError::Offline)), (None, false));
-
-        // 물리적 분리(Io)는 즉시 제거
-        assert_eq!(cache.apply(Ok((50, false))), (Some((50, false)), true));
-        assert_eq!(cache.apply(Err(RazerError::Io)), (None, false));
-    }
-
-    #[test]
     #[ignore = "실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트 (cargo test probe_real_razer -- --ignored --nocapture)"]
     fn probe_real_razer_devices() {
-        let mut api = HidApi::new().expect("HidApi 초기화 실패");
+        let api = HidApi::new().expect("HidApi 초기화 실패");
         let mut manager = RazerManager::new();
-        manager.scan(&mut api);
+        manager.scan(&api);
         let devices = manager.read_all();
         println!("감지된 Razer 기기: {devices:?}");
         assert!(

@@ -22,8 +22,16 @@
   - `tray-icon 0.28.0` Windows `set_tooltip()`의 `NIF_GUID` 누락 버그를 회피하기 위해 `.with_guid()` 제거
   - `NOTIFYICONDATAW.szTip` 127 UTF-16 제한을 초과하지 않도록 `truncate_utf16()` 말줄임 처리 및 갱신 실패 로깅 추가
 
+### 리팩터링 (도메인 분리 및 프로바이더 추상화)
+- **브랜드 독립 도메인 모듈 신설** (`src/device.rs`):
+  - `DeviceBattery`를 `logitech.rs`에서 분리해 전 모듈의 브랜드 결합 제거
+  - `BatteryProvider` 트레이트 및 공용 `BatteryCache`·`product_name_or` 헬퍼 통합
+- **폴러 일반화** (`src/poller.rs`, `src/logitech.rs`, `src/razer.rs`):
+  - `Vec<Box<dyn BatteryProvider>>` 기반 순회로 확장성 개선 및 `api.refresh_devices()`를 폴러에서 1회만 호출하도록 통합
+
 ### 테스트
-- `cargo test`: 경고 0개, 단위 테스트 22건 통과 (`Razer` 리포트/CRC, `BatteryCache` 일시 실패 유예, `Logitech` HID++, 설정/상태 직렬화, UI/트레이 포매팅 등)
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 경고 0개, 단위 테스트 23건 통과 (`BatteryCache`, `Razer` 리포트/CRC, `Logitech` HID++, 설정/상태 직렬화, UI/트레이 포매팅 등)
 - 실제 기기 수동 테스트 (`probe_real_razer_devices`): `Razer DeathAdder V3 HyperSpeed` 정상 조회 확인
 
 ---

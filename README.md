@@ -99,6 +99,7 @@ gear-battery-trace/
 └── src/
     ├── main.rs           # CLI 인자(`--popup`) 분기 및 실행 모드 진입점
     ├── config.rs         # 사용자 설정 영구 저장 및 저메모리 모드 배터리 스냅샷 직렬화
+    ├── device.rs         # 브랜드 독립 도메인 모델(DeviceBattery), BatteryProvider 트레이트, 공용 BatteryCache
     ├── logitech.rs       # Logitech HID++ 2.0 기기 스캔, 프로토콜 자동 감지 및 배터리 조회
     ├── razer.rs          # Razer 90바이트 HID Feature Report 기기 스캔 및 배터리/충전 조회
     ├── poller.rs         # 공통 백그라운드 멀티 브랜드(Logitech/Razer) 폴링 스레드 및 알림 연동

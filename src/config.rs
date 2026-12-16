@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::logitech::DeviceBattery;
+use crate::device::DeviceBattery;
 
 pub const DEFAULT_LOW_BATTERY_THRESHOLD: u8 = 20;
 pub const THRESHOLD_PRESETS: &[u8] = &[0, 10, 15, 20, 25, 30, 40, 50];

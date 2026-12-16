@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::gauge;
-use crate::logitech::DeviceBattery;
+use crate::device::DeviceBattery;
 
 const MAX_COLUMNS: usize = 3;
 const GAUGE_CELL_SIZE: f32 = 228.0;

@@ -6,14 +6,20 @@ use std::time::Duration;
 use hidapi::HidApi;
 
 use crate::config::reset_threshold_for;
-use crate::logitech::{DeviceBattery, LogitechManager};
+use crate::device::{BatteryProvider, DeviceBattery};
+use crate::logitech::LogitechManager;
 use crate::notifier::LowBatteryNotifier;
 use crate::razer::RazerManager;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const RESCAN_EVERY_N_TICKS: u32 = 4; // 12초마다 새 기기/절전 해제 기기 재탐색
 
-/// 공통 HID++ 백그라운드 폴러 (상주 모드 & 저메모리 데몬 모드 공용)
+/// 등록된 모든 브랜드 프로바이더(Logitech, Razer 등) 생성
+fn create_providers() -> Vec<Box<dyn BatteryProvider>> {
+    vec![Box::new(LogitechManager::new()), Box::new(RazerManager::new())]
+}
+
+/// 공통 멀티 브랜드 백그라운드 폴러 (상주 모드 & 저메모리 데몬 모드 공용)
 pub fn spawn_hid_poller(
     threshold: Arc<AtomicU8>,
     should_continue: impl Fn() -> bool + Send + 'static,
@@ -28,8 +34,7 @@ pub fn spawn_hid_poller(
             }
         };
         let init_threshold = threshold.load(Ordering::Relaxed);
-        let mut logitech = LogitechManager::new();
-        let mut razer = RazerManager::new();
+        let mut providers = create_providers();
         let mut notifier =
             LowBatteryNotifier::new(init_threshold, reset_threshold_for(init_threshold));
         let mut prev_devices: Vec<DeviceBattery> = Vec::new();
@@ -39,15 +44,19 @@ pub fn spawn_hid_poller(
         while should_continue() {
             notifier.set_threshold(threshold.load(Ordering::Relaxed));
 
-            let total_devices = logitech.device_count() + razer.device_count();
+            let total_devices: usize = providers.iter().map(|p| p.device_count()).sum();
             if tick.is_multiple_of(RESCAN_EVERY_N_TICKS) || total_devices == 0 {
-                logitech.scan(&mut api);
-                razer.scan(&mut api);
+                let _ = api.refresh_devices();
+                for provider in &mut providers {
+                    provider.scan(&api);
+                }
             }
             tick = tick.wrapping_add(1);
 
-            let mut devices = logitech.read_all();
-            devices.extend(razer.read_all());
+            let mut devices = Vec::new();
+            for provider in &mut providers {
+                devices.extend(provider.read_all());
+            }
             for dev in &devices {
                 notifier.check_and_notify(&dev.id, &dev.name, dev.percentage, dev.is_charging);
             }

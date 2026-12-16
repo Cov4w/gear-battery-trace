@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice, HidError};
 
+use crate::device::{BatteryCache, BatteryProvider, DeviceBattery, product_name_or};
+
 const LOGITECH_VID: u16 = 0x046D;
 
 // HID++ 2.0 Long Report 인터페이스 Usage Page / Usage
@@ -47,15 +49,6 @@ const MAX_BATTERY_RETRIES: usize = 3;
 const MAX_CONSECUTIVE_FAILURES: u8 = 1;
 const MAX_DRAIN_PACKETS: usize = 64;
 
-/// 외부(main, UI, tray, notifier)에 전달할 단일 기기 배터리 정보
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceBattery {
-    pub id: Arc<str>,
-    pub name: Arc<str>,
-    pub percentage: u8,
-    pub is_charging: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatteryProtocol {
     Unified(u8), // 0x1004
@@ -68,8 +61,7 @@ struct LogicalDevice {
     device_index: u8,
     name: Arc<str>,
     battery_protocol: BatteryProtocol,
-    last_battery: Option<(u8, bool)>,
-    consecutive_failures: u8,
+    cache: BatteryCache,
 }
 
 impl LogicalDevice {
@@ -100,11 +92,11 @@ impl LogitechManager {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+impl BatteryProvider for LogitechManager {
     /// 현재 시스템의 로지텍 HID++ 인터페이스를 스캔해 새 기기를 등록
-    pub fn scan(&mut self, api: &mut HidApi) {
-        let _ = api.refresh_devices();
-
+    fn scan(&mut self, api: &HidApi) {
         let mut seen_paths = HashSet::new();
 
         for info in api.device_list() {
@@ -129,12 +121,7 @@ impl LogitechManager {
                 continue;
             };
 
-            let fallback_name = info
-                .product_string()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Logitech")
-                .to_string();
+            let fallback_name = product_name_or(info, "Logitech");
 
             let mut iface = OpenedInterface {
                 hid,
@@ -164,7 +151,7 @@ impl LogitechManager {
     }
 
     /// 등록된 모든 기기의 배터리 정보를 읽어 정렬된 목록으로 반환
-    pub fn read_all(&mut self) -> Vec<DeviceBattery> {
+    fn read_all(&mut self) -> Vec<DeviceBattery> {
         let mut results = Vec::new();
         let mut dead_interfaces = Vec::new();
 
@@ -174,9 +161,8 @@ impl LogitechManager {
 
             for mut dev in iface.devices.drain(..) {
                 match read_device_battery_with_retry(&iface.hid, &dev) {
-                    Ok((percentage, is_charging)) => {
-                        dev.last_battery = Some((percentage, is_charging));
-                        dev.consecutive_failures = 0;
+                    Ok(reading) => {
+                        let (percentage, is_charging) = dev.cache.record_success(reading);
                         results.push(dev.to_battery(percentage, is_charging));
                         alive_devices.push(dev);
                     }
@@ -188,14 +174,13 @@ impl LogitechManager {
                     }
                     Err(_) => {
                         // 일시적 타임아웃·충돌 시 허용 횟수 내에서 직전 정상 값 유지
-                        dev.consecutive_failures = dev.consecutive_failures.saturating_add(1);
-                        if dev.consecutive_failures < MAX_CONSECUTIVE_FAILURES {
-                            if let Some((percentage, is_charging)) = dev.last_battery {
+                        let (cached, keep_alive) = dev.cache.record_transient_failure();
+                        if keep_alive {
+                            if let Some((percentage, is_charging)) = cached {
                                 results.push(dev.to_battery(percentage, is_charging));
                             }
                             alive_devices.push(dev);
                         }
-                        // 연속 실패 한도 초과(절전·전원 꺼짐) 시 목록에서 제외하고 다음 스캔 때 재탐색
                     }
                 }
             }
@@ -214,7 +199,7 @@ impl LogitechManager {
         results
     }
 
-    pub fn device_count(&self) -> usize {
+    fn device_count(&self) -> usize {
         self.interfaces.values().map(|i| i.devices.len()).sum()
     }
 }
@@ -306,8 +291,7 @@ fn probe_slot(
         device_index,
         name: Arc::from(name),
         battery_protocol,
-        last_battery: None,
-        consecutive_failures: 0,
+        cache: BatteryCache::new(MAX_CONSECUTIVE_FAILURES),
     })
 }
 

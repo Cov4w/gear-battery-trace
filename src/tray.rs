@@ -4,7 +4,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::config::{AppConfig, DEFAULT_LOW_BATTERY_THRESHOLD, THRESHOLD_PRESETS};
-use crate::logitech::DeviceBattery;
+use crate::device::DeviceBattery;
 
 const MENU_TOGGLE_ID: &str = "toggle";
 const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
