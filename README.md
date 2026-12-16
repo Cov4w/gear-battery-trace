@@ -56,9 +56,12 @@ cargo run
 # 크기·속도 최적화된 릴리즈 빌드
 # (Windows에서는 콘솔 창 자동 숨김 + .cargo/config.toml의 +crt-static으로 단독 실행 .exe 생성)
 cargo build --release
+
+# macOS 응용 프로그램 번들(.app) 및 배포용 .zip 생성
+./scripts/package-macos.sh
 ```
 
-> **macOS에서 Windows `.exe` 받기**: `master` 푸시 또는 `v*` 태그 푸시 시 GitHub Actions(`.github/workflows/build-windows.yml`)가 Windows 단독 실행 `.exe`를 자동 빌드합니다. GitHub 저장소의 **Actions → 최신 실행 → Artifacts** (`gear-battery-trace-windows-x86_64`) 또는 **Releases**에서 바로 다운로드할 수 있습니다.
+> **자동 빌드 다운로드 (Windows `.exe` / macOS `.app.zip`)**: `master` 푸시 또는 `v*` 태그 푸시 시 GitHub Actions(`.github/workflows/release.yml`)가 Windows 단독 `.exe`와 macOS `.app.zip`을 자동 빌드합니다. GitHub 저장소의 **Actions → 최신 실행 → Artifacts** 또는 **Releases**에서 바로 다운로드할 수 있습니다.
 
 ```bash
 
@@ -99,13 +102,14 @@ gear-battery-trace/
 ├── .cargo/
 │   └── config.toml       # Windows MSVC 빌드 시 CRT 정적 링크(+crt-static) 설정
 ├── .github/workflows/
-│   └── build-windows.yml # GitHub Actions Windows .exe 자동 빌드 및 릴리즈 워크플로
+│   └── release.yml       # GitHub Actions Windows(.exe) & macOS(.app.zip) 자동 빌드/릴리즈
 ├── Cargo.toml            # 의존성 및 릴리즈 최적화 설정 (eframe, hidapi, notify-rust, tray-icon, winit)
 ├── CHANGELOG.md          # 기능 추가·성능 최적화·버그 수정 이력
 ├── rust-toolchain.toml   # Rust stable 툴체인 고정
 ├── scripts/
 │   ├── setup.sh          # macOS / Linux 원클릭 의존성 설치 스크립트
-│   └── setup.ps1         # Windows 10/11 원클릭 의존성 설치 스크립트
+│   ├── setup.ps1         # Windows 10/11 원클릭 의존성 설치 스크립트
+│   └── package-macos.sh  # macOS .app 번들 및 배포용 .zip 패키징 스크립트
 └── src/
     ├── main.rs           # CLI 인자(`--popup`) 분기 및 실행 모드 진입점
     ├── config.rs         # 사용자 설정 영구 저장 및 저메모리 모드 배터리 스냅샷 직렬화

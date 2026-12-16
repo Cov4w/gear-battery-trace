@@ -29,6 +29,9 @@
 
 ### 빌드 / 배포 개선
 - **Windows 단독 실행 `.exe` 정적 CRT 링크** (`.cargo/config.toml`): Windows MSVC 타깃에 `-C target-feature=+crt-static`을 기본 적용해 `VCRUNTIME140.dll` 없이도 배포 가능
+- **macOS `.app` 번들 패키징 및 GitHub Actions 통합 빌드** (`scripts/package-macos.sh`, `.github/workflows/release.yml`, `.gitignore`):
+  - `LSUIElement=true`(Dock 아이콘 숨김)와 입력 모니터링 권한 안내가 포함된 `Gear Battery Trace.app` 및 배포용 `.zip` 자동 생성 스크립트 추가
+  - GitHub Actions에서 Windows(`.exe`)와 macOS(`.app.zip`) 릴리즈 아티팩트·태그 릴리즈 동시 빌드 지원
 
 ### 리팩터링 (도메인 분리 및 프로바이더 추상화)
 - **브랜드 독립 도메인 모듈 신설** (`src/device.rs`):
