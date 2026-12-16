@@ -6,6 +6,7 @@ mod logitech;
 mod low_memory;
 mod notifier;
 mod poller;
+mod razer;
 mod resident;
 mod tray;
 mod ui;

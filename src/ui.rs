@@ -118,7 +118,7 @@ pub fn render_battery_card(
 
             if devices.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Searching for Logitech devices...");
+                    ui.label("Searching for wireless devices...");
                 });
             } else {
                 ui.add_space(TOP_CONTROLS_OFFSET);
