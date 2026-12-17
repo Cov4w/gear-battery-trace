@@ -1,8 +1,26 @@
+use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use hidapi::{DeviceInfo, HidApi, HidError};
+
+/// Windows에서 콘솔 창 깜빡임 없이 백그라운드 명령(`reg`, `powershell` 등)을 실행하기 위한 헬퍼
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn hidden_command(program: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
+}
 
 /// 앱 전역(poller, UI, tray, notifier, config)에서 공용으로 사용하는 기기 배터리 정보
 #[derive(Debug, Clone, PartialEq, Eq)]

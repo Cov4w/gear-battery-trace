@@ -9,6 +9,7 @@ use crate::device::DeviceBattery;
 const MENU_TOGGLE_ID: &str = "toggle";
 const MENU_DISCOVER_ID: &str = "discover";
 const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
+const MENU_AUTOSTART_ID: &str = "autostart";
 const MENU_THRESHOLD_PREFIX: &str = "threshold:";
 const MENU_QUIT_ID: &str = "quit";
 
@@ -21,6 +22,7 @@ pub enum TrayAction {
     ToggleWindow,
     OpenDiscovery,
     ToggleLowMemoryMode,
+    ToggleAutoStart,
     SetLowBatteryThreshold(u8),
     Quit,
 }
@@ -29,6 +31,7 @@ pub enum TrayAction {
 pub struct AppTray {
     tray_icon: TrayIcon,
     low_memory_item: CheckMenuItem,
+    autostart_item: Option<CheckMenuItem>,
     threshold_items: Vec<(u8, CheckMenuItem)>,
 }
 
@@ -58,6 +61,22 @@ impl AppTray {
             None,
         );
         let _ = settings_menu.append(&low_memory_item);
+
+        // Windows 시작 시 자동 실행 체크 항목 (Windows 전용)
+        #[cfg(target_os = "windows")]
+        let autostart_item = {
+            let item = CheckMenuItem::with_id(
+                MENU_AUTOSTART_ID,
+                "Windows 시작 시 자동 실행",
+                true,
+                crate::autostart::is_enabled(),
+                None,
+            );
+            let _ = settings_menu.append(&item);
+            Some(item)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let autostart_item: Option<CheckMenuItem> = None;
 
         // 저전력 OS 알림 기준 서브메뉴
         let threshold_menu = Submenu::new("저전력 알림 기준", true);
@@ -118,12 +137,19 @@ impl AppTray {
         Ok(Self {
             tray_icon,
             low_memory_item,
+            autostart_item,
             threshold_items,
         })
     }
 
     pub fn set_low_memory_checked(&self, enabled: bool) {
         self.low_memory_item.set_checked(enabled);
+    }
+
+    pub fn set_autostart_checked(&self, enabled: bool) {
+        if let Some(ref item) = self.autostart_item {
+            item.set_checked(enabled);
+        }
     }
 
     pub fn set_threshold_checked(&self, threshold: u8) {
@@ -146,6 +172,7 @@ fn parse_menu_action(id: &str) -> Option<TrayAction> {
         MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
         MENU_DISCOVER_ID => Some(TrayAction::OpenDiscovery),
         MENU_LOW_MEMORY_ID => Some(TrayAction::ToggleLowMemoryMode),
+        MENU_AUTOSTART_ID => Some(TrayAction::ToggleAutoStart),
         MENU_QUIT_ID => Some(TrayAction::Quit),
         _ => id
             .strip_prefix(MENU_THRESHOLD_PREFIX)?
@@ -269,6 +296,10 @@ mod tests {
         assert_eq!(
             parse_menu_action("low_memory_mode"),
             Some(TrayAction::ToggleLowMemoryMode)
+        );
+        assert_eq!(
+            parse_menu_action("autostart"),
+            Some(TrayAction::ToggleAutoStart)
         );
         assert_eq!(parse_menu_action("quit"), Some(TrayAction::Quit));
         assert_eq!(

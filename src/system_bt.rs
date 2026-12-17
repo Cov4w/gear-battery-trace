@@ -288,10 +288,6 @@ fn query_system_bt_batteries() -> Vec<SystemBatteryEntry> {
 
 #[cfg(target_os = "windows")]
 fn query_system_bt_batteries() -> Vec<SystemBatteryEntry> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const PS_SCRIPT: &str = "\
         $ErrorActionPreference = 'SilentlyContinue'; \
         Get-PnpDevice -Class Bluetooth -Status OK | ForEach-Object { \
@@ -301,9 +297,8 @@ fn query_system_bt_batteries() -> Vec<SystemBatteryEntry> {
             } \
         }";
 
-    let Ok(output) = Command::new("powershell")
+    let Ok(output) = crate::device::hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", PS_SCRIPT])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return Vec::new();

@@ -10,7 +10,7 @@ use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
     DiscoveryState, WindowAction, card_clear_color, card_native_options, compute_window_size,
-    render_battery_card, sync_window_size,
+    handle_card_escape, render_battery_card, sync_window_size,
 };
 
 struct SharedBatteries {
@@ -28,6 +28,7 @@ struct ResidentApp {
     visible: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
     pending_threshold_sync: Arc<Mutex<Option<u8>>>,
+    pending_autostart_sync: Arc<Mutex<Option<bool>>>,
     pending_open_discovery: Arc<AtomicBool>,
     confirm_quit: bool,
     discovery: DiscoveryState,
@@ -70,21 +71,20 @@ impl eframe::App for ResidentApp {
             self.hide_to_tray(ui.ctx());
         }
 
-        if !self.confirm_quit
-            && self.discovery.pending_confirm.is_none()
-            && ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            if self.discovery.open {
-                self.discovery.open = false;
-            } else {
-                self.hide_to_tray(ui.ctx());
-            }
+        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery) {
+            self.hide_to_tray(ui.ctx());
         }
 
         if let Ok(mut pending) = self.pending_threshold_sync.lock()
             && let Some(pct) = pending.take()
         {
             self.tray.set_threshold_checked(pct);
+        }
+
+        if let Ok(mut pending) = self.pending_autostart_sync.lock()
+            && let Some(enabled) = pending.take()
+        {
+            self.tray.set_autostart_checked(enabled);
         }
 
         if self.pending_open_discovery.swap(false, Ordering::Relaxed) {
@@ -166,6 +166,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let quitting = Arc::new(AtomicBool::new(false));
             let config_state = Arc::new(Mutex::new(initial_config.clone()));
             let pending_threshold_sync = Arc::new(Mutex::new(None));
+            let pending_autostart_sync = Arc::new(Mutex::new(None));
             let pending_open_discovery = Arc::new(AtomicBool::new(false));
 
             let weak_shared: Weak<Mutex<SharedBatteries>> = Arc::downgrade(&shared);
@@ -192,6 +193,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let cb_threshold = Arc::clone(&threshold);
             let cb_config = Arc::clone(&config_state);
             let cb_pending = Arc::clone(&pending_threshold_sync);
+            let cb_autostart = Arc::clone(&pending_autostart_sync);
             let cb_discover = Arc::clone(&pending_open_discovery);
 
             let tray = AppTray::new(&initial_config, move |action| match action {
@@ -229,6 +231,14 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                     cb_quitting.store(true, Ordering::Relaxed);
                     cb_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                TrayAction::ToggleAutoStart => {
+                    let next = !crate::autostart::is_enabled();
+                    let applied = crate::autostart::set_enabled(next);
+                    if let Ok(mut pending) = cb_autostart.lock() {
+                        *pending = Some(applied);
+                    }
+                    cb_ctx.request_repaint();
+                }
                 TrayAction::Quit => {
                     cb_quitting.store(true, Ordering::Relaxed);
                     cb_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -245,6 +255,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 visible,
                 quitting,
                 pending_threshold_sync,
+                pending_autostart_sync,
                 pending_open_discovery,
                 confirm_quit: false,
                 discovery: DiscoveryState::default(),

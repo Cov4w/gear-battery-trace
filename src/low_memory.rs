@@ -19,7 +19,7 @@ use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
     DISCOVERY_WINDOW_SIZE, DiscoveryState, WindowAction, card_clear_color, card_native_options,
-    compute_window_size, render_battery_card, sync_window_size,
+    compute_window_size, handle_card_escape, render_battery_card, sync_window_size,
 };
 
 pub const POPUP_ARG: &str = "--popup";
@@ -175,6 +175,13 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 crate::spawn_relaunch();
                 event_loop.exit();
             }
+            DaemonEvent::Tray(TrayAction::ToggleAutoStart) => {
+                let next = !crate::autostart::is_enabled();
+                let applied = crate::autostart::set_enabled(next);
+                if let Some(ref tray) = self.tray {
+                    tray.set_autostart_checked(applied);
+                }
+            }
             DaemonEvent::Tray(TrayAction::Quit) => {
                 self.kill_popup();
                 self.running.store(false, Ordering::Relaxed);
@@ -281,16 +288,9 @@ impl eframe::App for PopupApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if !self.confirm_quit
-            && self.discovery.pending_confirm.is_none()
-            && ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            if self.discovery.open {
-                self.discovery.open = false;
-            } else {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
+        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
 
         // 팝업이 열려 있는 동안 1초마다 데몬이 기록한 상태 파일 동기화

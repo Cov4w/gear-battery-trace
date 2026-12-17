@@ -103,6 +103,26 @@ pub fn card_native_options(
     options
 }
 
+/// 공통 ESC 키 처리: 탐색 화면이 열려 있으면 닫고, 일반 카드에서는 창 숨김/닫기 여부(true)를 반환
+pub fn handle_card_escape(
+    ui: &egui::Ui,
+    confirm_quit: bool,
+    discovery: &mut DiscoveryState,
+) -> bool {
+    if confirm_quit || discovery.pending_confirm.is_some() {
+        return false;
+    }
+    if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return false;
+    }
+    if discovery.open {
+        discovery.open = false;
+        false
+    } else {
+        true
+    }
+}
+
 pub fn sync_window_size(
     ctx: &egui::Context,
     device_count: usize,
@@ -391,6 +411,105 @@ fn draw_discovery_panel(ui: &mut egui::Ui, discovery: &mut DiscoveryState) -> Wi
     action
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmOutcome {
+    Pending,
+    Cancelled,
+    Confirmed,
+}
+
+struct ConfirmDialogSpec<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+    confirm_label: &'a str,
+    confirm_color: egui::Color32,
+    dialog_size: egui::Vec2,
+    button_size: [f32; 2],
+}
+
+/// 카드 중앙 확인 다이얼로그 공통 렌더러 (종료 확인 / 기기 추가·제거 확인 공용)
+fn draw_confirm_dialog(
+    ui: &mut egui::Ui,
+    card_rect: egui::Rect,
+    spec: &ConfirmDialogSpec<'_>,
+) -> ConfirmOutcome {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return ConfirmOutcome::Cancelled;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        return ConfirmOutcome::Confirmed;
+    }
+
+    let mut outcome = ConfirmOutcome::Pending;
+    ui.painter().rect_filled(
+        card_rect,
+        CARD_CORNER_RADIUS,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 20, 220),
+    );
+
+    let dialog_rect = egui::Rect::from_center_size(card_rect.center(), spec.dialog_size);
+    ui.painter().rect(
+        dialog_rect,
+        12.0,
+        DIALOG_BG,
+        egui::Stroke::new(1.0, DIALOG_BORDER),
+        egui::StrokeKind::Inside,
+    );
+
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(dialog_rect.shrink(12.0)),
+        |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(spec.title)
+                        .size(15.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                );
+                ui.add_space(5.0);
+                ui.label(
+                    egui::RichText::new(spec.subtitle)
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(14.0);
+
+                ui.columns(2, |cols| {
+                    cols[0].vertical_centered_justified(|ui| {
+                        let cancel_btn = egui::Button::new(
+                            egui::RichText::new("Cancel")
+                                .size(12.5)
+                                .color(egui::Color32::from_rgb(220, 226, 234)),
+                        )
+                        .fill(egui::Color32::from_rgb(38, 45, 56))
+                        .corner_radius(6.0);
+                        if ui.add_sized(spec.button_size, cancel_btn).clicked() {
+                            outcome = ConfirmOutcome::Cancelled;
+                        }
+                    });
+
+                    cols[1].vertical_centered_justified(|ui| {
+                        let ok_btn = egui::Button::new(
+                            egui::RichText::new(spec.confirm_label)
+                                .size(12.5)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(spec.confirm_color)
+                        .corner_radius(6.0);
+                        if ui.add_sized(spec.button_size, ok_btn).clicked() {
+                            outcome = ConfirmOutcome::Confirmed;
+                        }
+                    });
+                });
+            });
+        },
+    );
+
+    outcome
+}
+
 /// 추가 기기 클릭 시 추적 추가/제거를 확인하는 오버레이 다이얼로그
 fn draw_device_confirm_overlay(
     ui: &mut egui::Ui,
@@ -398,11 +517,6 @@ fn draw_device_confirm_overlay(
     pending: ConfirmDeviceAction,
     discovery: &mut DiscoveryState,
 ) -> WindowAction {
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        discovery.pending_confirm = None;
-        return WindowAction::None;
-    }
-
     let (title, subtitle, confirm_label, confirm_color, confirm_action) = match pending {
         ConfirmDeviceAction::Add(name) => (
             "Add to tracking?",
@@ -420,81 +534,26 @@ fn draw_device_confirm_overlay(
         ),
     };
 
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        discovery.pending_confirm = None;
-        return confirm_action;
+    let spec = ConfirmDialogSpec {
+        title,
+        subtitle: &subtitle,
+        confirm_label,
+        confirm_color,
+        dialog_size: egui::vec2(260.0, 124.0),
+        button_size: [92.0, 28.0],
+    };
+
+    match draw_confirm_dialog(ui, card_rect, &spec) {
+        ConfirmOutcome::Pending => WindowAction::None,
+        ConfirmOutcome::Cancelled => {
+            discovery.pending_confirm = None;
+            WindowAction::None
+        }
+        ConfirmOutcome::Confirmed => {
+            discovery.pending_confirm = None;
+            confirm_action
+        }
     }
-
-    let mut action = WindowAction::None;
-    ui.painter().rect_filled(
-        card_rect,
-        CARD_CORNER_RADIUS,
-        egui::Color32::from_rgba_unmultiplied(10, 14, 20, 220),
-    );
-
-    let dialog_size = egui::vec2(260.0, 124.0);
-    let dialog_rect = egui::Rect::from_center_size(card_rect.center(), dialog_size);
-    ui.painter().rect(
-        dialog_rect,
-        12.0,
-        DIALOG_BG,
-        egui::Stroke::new(1.0, DIALOG_BORDER),
-        egui::StrokeKind::Inside,
-    );
-
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(dialog_rect.shrink(14.0)),
-        |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(15.0)
-                        .strong()
-                        .color(egui::Color32::WHITE),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(subtitle)
-                        .size(11.5)
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(16.0);
-
-                ui.columns(2, |cols| {
-                    cols[0].vertical_centered_justified(|ui| {
-                        let cancel_btn = egui::Button::new(
-                            egui::RichText::new("Cancel")
-                                .size(12.5)
-                                .color(egui::Color32::from_rgb(220, 226, 234)),
-                        )
-                        .fill(egui::Color32::from_rgb(38, 45, 56))
-                        .corner_radius(6.0);
-                        if ui.add_sized([92.0, 28.0], cancel_btn).clicked() {
-                            discovery.pending_confirm = None;
-                        }
-                    });
-
-                    cols[1].vertical_centered_justified(|ui| {
-                        let ok_btn = egui::Button::new(
-                            egui::RichText::new(confirm_label)
-                                .size(12.5)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(confirm_color)
-                        .corner_radius(6.0);
-                        if ui.add_sized([92.0, 28.0], ok_btn).clicked() {
-                            discovery.pending_confirm = None;
-                            action = confirm_action.clone();
-                        }
-                    });
-                });
-            });
-        },
-    );
-
-    action
 }
 
 /// 종료 버튼 클릭 시 한 번 더 확인하는 카드 내 오버레이 다이얼로그
@@ -503,85 +562,26 @@ fn draw_quit_confirm_overlay(
     card_rect: egui::Rect,
     confirm_quit: &mut bool,
 ) -> WindowAction {
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        *confirm_quit = false;
-        return WindowAction::None;
+    let spec = ConfirmDialogSpec {
+        title: "Quit app?",
+        subtitle: "Background tracking will stop.",
+        confirm_label: "Quit",
+        confirm_color: egui::Color32::from_rgb(218, 54, 51),
+        dialog_size: egui::vec2(196.0, 112.0),
+        button_size: [74.0, 26.0],
+    };
+
+    match draw_confirm_dialog(ui, card_rect, &spec) {
+        ConfirmOutcome::Pending => WindowAction::None,
+        ConfirmOutcome::Cancelled => {
+            *confirm_quit = false;
+            WindowAction::None
+        }
+        ConfirmOutcome::Confirmed => {
+            *confirm_quit = false;
+            WindowAction::QuitApp
+        }
     }
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        *confirm_quit = false;
-        return WindowAction::QuitApp;
-    }
-
-    let mut action = WindowAction::None;
-    ui.painter().rect_filled(
-        card_rect,
-        CARD_CORNER_RADIUS,
-        egui::Color32::from_rgba_unmultiplied(10, 14, 20, 220),
-    );
-
-    let dialog_size = egui::vec2(196.0, 112.0);
-    let dialog_rect = egui::Rect::from_center_size(card_rect.center(), dialog_size);
-    ui.painter().rect(
-        dialog_rect,
-        12.0,
-        DIALOG_BG,
-        egui::Stroke::new(1.0, DIALOG_BORDER),
-        egui::StrokeKind::Inside,
-    );
-
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(dialog_rect.shrink(12.0)),
-        |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Quit app?")
-                        .size(15.0)
-                        .strong()
-                        .color(egui::Color32::WHITE),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Background tracking will stop.")
-                        .size(11.0)
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(14.0);
-
-                ui.columns(2, |cols| {
-                    cols[0].vertical_centered_justified(|ui| {
-                        let cancel_btn = egui::Button::new(
-                            egui::RichText::new("Cancel")
-                                .size(12.5)
-                                .color(egui::Color32::from_rgb(220, 226, 234)),
-                        )
-                        .fill(egui::Color32::from_rgb(38, 45, 56))
-                        .corner_radius(6.0);
-                        if ui.add_sized([74.0, 26.0], cancel_btn).clicked() {
-                            *confirm_quit = false;
-                        }
-                    });
-
-                    cols[1].vertical_centered_justified(|ui| {
-                        let quit_btn = egui::Button::new(
-                            egui::RichText::new("Quit")
-                                .size(12.5)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(egui::Color32::from_rgb(218, 54, 51))
-                        .corner_radius(6.0);
-                        if ui.add_sized([74.0, 26.0], quit_btn).clicked() {
-                            *confirm_quit = false;
-                            action = WindowAction::QuitApp;
-                        }
-                    });
-                });
-            });
-        },
-    );
-
-    action
 }
 
 fn draw_x_glyph(painter: &egui::Painter, center: egui::Pos2, half_size: f32, stroke: egui::Stroke) {

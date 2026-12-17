@@ -20,9 +20,18 @@
   - 다중 기기 연결 시 메뉴바 텍스트가 길어져 MacBook 노치 뒤로 아이콘이 숨겨지던 문제를 해결하기 위해 최저 잔량 1개(` 80%`)만 간결하게 표시하도록 축소
   - macOS `eframe` 창에도 `ActivationPolicy::Accessory`를 적용해 팝업을 열어도 상단 메뉴바를 점유·축소하지 않도록 수정
 
+- **Windows 시작 시 자동 실행** (`src/autostart.rs`, `src/tray.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - Windows 트레이 `설정 → Windows 시작 시 자동 실행` 체크 항목 추가 (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 레지스트리 등록/해제, `CREATE_NO_WINDOW`로 콘솔 창 깜빡임 방지)
+
+### 리팩터링
+- **확인 다이얼로그·ESC·숨김 명령 공통화** (`src/ui.rs`, `src/device.rs`, `src/system_bt.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - 중복되던 종료 확인·기기 추가/제거 확인 오버레이를 `ConfirmDialogSpec` + `draw_confirm_dialog()`로 통합
+  - `resident.rs`·`low_memory.rs`의 공통 `ESC` 상태 처리를 `ui::handle_card_escape()`로 추출
+  - Windows `CREATE_NO_WINDOW` 명령 생성을 `device::hidden_command()`로 통합
+
 ### 테스트
 - `cargo clippy --all-targets`: 경고 0개
-- `cargo test`: 26 passed / 0 failed (macOS `Part Identifier` `L→R→Case` 정렬, Windows PnP 파싱, `tracked_device` 설정 직렬화, 메뉴 액션·축약 타이틀 포매팅 검증)
+- `cargo test`: 27 passed / 0 failed (Windows 자동 실행 경로 따옴표 포맷, macOS `Part Identifier` `L→R→Case` 정렬, Windows PnP 파싱, `tracked_device` 설정 직렬화, 메뉴 액션·축약 타이틀 포매팅 검증)
 - 실제 기기 수동 테스트 (`probe_real_discovery`): `AirPods (L) 95%`, `AirPods (R) 96%`, `MAJOR IV 80%` 정상 조회 확인
 
 ---
