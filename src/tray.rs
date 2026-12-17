@@ -7,6 +7,7 @@ use crate::config::{AppConfig, DEFAULT_LOW_BATTERY_THRESHOLD, THRESHOLD_PRESETS}
 use crate::device::DeviceBattery;
 
 const MENU_TOGGLE_ID: &str = "toggle";
+const MENU_DISCOVER_ID: &str = "discover";
 const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
 const MENU_THRESHOLD_PREFIX: &str = "threshold:";
 const MENU_QUIT_ID: &str = "quit";
@@ -18,6 +19,7 @@ const MAX_TOOLTIP_UTF16_UNITS: usize = 127;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ToggleWindow,
+    OpenDiscovery,
     ToggleLowMemoryMode,
     SetLowBatteryThreshold(u8),
     Quit,
@@ -34,14 +36,16 @@ impl AppTray {
     /// 트레이 아이콘과 설정 메뉴를 생성하고 이벤트 콜백을 등록
     /// (macOS/Windows 모두 메인 스레드에서 호출해야 함)
     pub fn new(
-        config: AppConfig,
+        config: &AppConfig,
         on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Result<Self, tray_icon::Error> {
         let on_action = Arc::new(on_action);
 
         let menu = Menu::new();
         let toggle_item = MenuItem::with_id(MENU_TOGGLE_ID, "열기 / 숨기기", true, None);
+        let discover_item = MenuItem::with_id(MENU_DISCOVER_ID, "추가 기기 탐색...", true, None);
         let _ = menu.append(&toggle_item);
+        let _ = menu.append(&discover_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
 
         // 설정 서브메뉴
@@ -140,6 +144,7 @@ impl AppTray {
 fn parse_menu_action(id: &str) -> Option<TrayAction> {
     match id {
         MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
+        MENU_DISCOVER_ID => Some(TrayAction::OpenDiscovery),
         MENU_LOW_MEMORY_ID => Some(TrayAction::ToggleLowMemoryMode),
         MENU_QUIT_ID => Some(TrayAction::Quit),
         _ => id
@@ -188,21 +193,11 @@ fn truncate_utf16(text: &str, max_units: usize) -> String {
 }
 
 fn format_title(devices: &[DeviceBattery]) -> String {
-    if devices.is_empty() {
+    let Some(min_pct) = devices.iter().map(|d| d.percentage).min() else {
         return String::new();
-    }
-
-    if devices.len() <= 3 {
-        let joined = devices
-            .iter()
-            .map(|d| format!("{}%", d.percentage))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        format!(" {joined}")
-    } else {
-        let min_pct = devices.iter().map(|d| d.percentage).min().unwrap_or(0);
-        format!(" {min_pct}% ({})", devices.len())
-    }
+    };
+    // macOS 노치/좁은 메뉴바에서 아이콘이 잘려 사라지지 않도록 최저 잔량만 간결하게 표시
+    format!(" {min_pct}%")
 }
 
 fn threshold_label(pct: u8) -> String {
@@ -268,6 +263,10 @@ mod tests {
     fn parses_menu_actions() {
         assert_eq!(parse_menu_action("toggle"), Some(TrayAction::ToggleWindow));
         assert_eq!(
+            parse_menu_action("discover"),
+            Some(TrayAction::OpenDiscovery)
+        );
+        assert_eq!(
             parse_menu_action("low_memory_mode"),
             Some(TrayAction::ToggleLowMemoryMode)
         );
@@ -290,7 +289,7 @@ mod tests {
             sample_device("Keyboard", 45, true),
         ];
         assert_eq!(format_tooltip(&two), "Mouse: 80%\nKeyboard: 45% ⚡");
-        assert_eq!(format_title(&two), " 80% · 45%");
+        assert_eq!(format_title(&two), " 45%");
 
         let four = vec![
             sample_device("A", 90, false),
@@ -298,7 +297,7 @@ mod tests {
             sample_device("C", 75, false),
             sample_device("D", 50, false),
         ];
-        assert_eq!(format_title(&four), " 30% (4)");
+        assert_eq!(format_title(&four), " 30%");
 
         // Windows NOTIFYICONDATAW.szTip 127 UTF-16 제한 준수 검증
         let many: Vec<DeviceBattery> = (1..=6)

@@ -1,8 +1,8 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,14 +15,17 @@ use winit::window::WindowId;
 use crate::config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
+use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    WindowAction, card_clear_color, card_native_options, compute_window_size, render_battery_card,
-    sync_window_size,
+    DISCOVERY_WINDOW_SIZE, DiscoveryState, WindowAction, card_clear_color, card_native_options,
+    compute_window_size, render_battery_card, sync_window_size,
 };
 
 pub const POPUP_ARG: &str = "--popup";
-const POPUP_QUIT_SIGNAL: &[u8] = b"QUIT";
+pub const DISCOVER_ARG: &str = "--discover";
+const POPUP_QUIT_SIGNAL: &str = "QUIT";
+const POPUP_RELOAD_SIGNAL: &str = "RELOAD_CONFIG";
 const POPUP_SYNC_INTERVAL: Duration = Duration::from_secs(1);
 
 // ============================================================================
@@ -33,12 +36,14 @@ const POPUP_SYNC_INTERVAL: Duration = Duration::from_secs(1);
 enum DaemonEvent {
     Tray(TrayAction),
     BatteriesUpdated(Vec<DeviceBattery>),
+    ReloadConfig,
     PopupClosed { quit_app: bool },
 }
 
 struct LowMemoryDaemon {
     config: AppConfig,
     threshold: Arc<AtomicU8>,
+    tracked_system: Arc<Mutex<Vec<String>>>,
     running: Arc<AtomicBool>,
     state_path: PathBuf,
     proxy: EventLoopProxy<DaemonEvent>,
@@ -55,6 +60,40 @@ impl LowMemoryDaemon {
         }
     }
 
+    fn spawn_popup(&mut self, open_discovery: bool) {
+        write_battery_state(&self.state_path, &self.latest_devices);
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+
+        let mut cmd = Command::new(exe);
+        cmd.arg(POPUP_ARG).arg(&self.state_path);
+        if open_discovery {
+            cmd.arg(DISCOVER_ARG);
+        }
+
+        if let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() {
+            if let Some(stdout) = child.stdout.take() {
+                let proxy = self.proxy.clone();
+                thread::spawn(move || {
+                    let reader = BufReader::new(stdout);
+                    let mut quit_app = false;
+                    for line in reader.lines().map_while(Result::ok) {
+                        match line.trim() {
+                            POPUP_QUIT_SIGNAL => quit_app = true,
+                            POPUP_RELOAD_SIGNAL => {
+                                let _ = proxy.send_event(DaemonEvent::ReloadConfig);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let _ = proxy.send_event(DaemonEvent::PopupClosed { quit_app });
+                });
+            }
+            self.popup_child = Some(child);
+        }
+    }
+
     fn toggle_popup(&mut self) {
         if let Some(mut child) = self.popup_child.take()
             && matches!(child.try_wait(), Ok(None))
@@ -64,26 +103,12 @@ impl LowMemoryDaemon {
             let _ = child.wait();
             return;
         }
+        self.spawn_popup(false);
+    }
 
-        write_battery_state(&self.state_path, &self.latest_devices);
-        if let Ok(exe) = std::env::current_exe()
-            && let Ok(mut child) = Command::new(exe)
-                .arg(POPUP_ARG)
-                .arg(&self.state_path)
-                .stdout(Stdio::piped())
-                .spawn()
-        {
-            if let Some(mut stdout) = child.stdout.take() {
-                let proxy = self.proxy.clone();
-                thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = stdout.read_to_end(&mut buf);
-                    let quit_app = buf == POPUP_QUIT_SIGNAL;
-                    let _ = proxy.send_event(DaemonEvent::PopupClosed { quit_app });
-                });
-            }
-            self.popup_child = Some(child);
-        }
+    fn open_discovery_popup(&mut self) {
+        self.kill_popup();
+        self.spawn_popup(true);
     }
 }
 
@@ -93,7 +118,7 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
             return;
         }
         let proxy = self.proxy.clone();
-        match AppTray::new(self.config, move |action| {
+        match AppTray::new(&self.config, move |action| {
             let _ = proxy.send_event(DaemonEvent::Tray(action));
         }) {
             Ok(tray) => {
@@ -120,8 +145,18 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                     tray.update_batteries(&self.latest_devices);
                 }
             }
+            DaemonEvent::ReloadConfig => {
+                let fresh = AppConfig::load();
+                self.config.tracked_system_devices = fresh.tracked_system_devices.clone();
+                if let Ok(mut tracked) = self.tracked_system.lock() {
+                    *tracked = fresh.tracked_system_devices;
+                }
+            }
             DaemonEvent::Tray(TrayAction::ToggleWindow) => {
                 self.toggle_popup();
+            }
+            DaemonEvent::Tray(TrayAction::OpenDiscovery) => {
+                self.open_discovery_popup();
             }
             DaemonEvent::Tray(TrayAction::SetLowBatteryThreshold(pct)) => {
                 self.config.set_low_battery_threshold(pct);
@@ -178,6 +213,7 @@ pub fn run_daemon(config: AppConfig) {
 
     let proxy = event_loop.create_proxy();
     let threshold = Arc::new(AtomicU8::new(config.low_battery_threshold));
+    let tracked_system = Arc::new(Mutex::new(config.tracked_system_devices.clone()));
     let running = Arc::new(AtomicBool::new(true));
     let state_path = state_file_path();
     write_battery_state(&state_path, &[]);
@@ -187,6 +223,7 @@ pub fn run_daemon(config: AppConfig) {
     let poller_state_path = state_path.clone();
     spawn_hid_poller(
         Arc::clone(&threshold),
+        Arc::clone(&tracked_system),
         move || poller_running.load(Ordering::Relaxed),
         move |devices| {
             write_battery_state(&poller_state_path, &devices);
@@ -197,6 +234,7 @@ pub fn run_daemon(config: AppConfig) {
     let mut daemon = LowMemoryDaemon {
         config,
         threshold,
+        tracked_system,
         running,
         state_path,
         proxy,
@@ -216,10 +254,25 @@ pub fn run_daemon(config: AppConfig) {
 
 struct PopupApp {
     state_path: PathBuf,
+    config: AppConfig,
     devices: Vec<DeviceBattery>,
     last_refresh: Instant,
     confirm_quit: bool,
+    discovery: DiscoveryState,
     last_window_size: egui::Vec2,
+}
+
+impl PopupApp {
+    fn send_signal(signal: &str) {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{signal}");
+        let _ = stdout.flush();
+    }
+
+    fn refresh_discovery(&mut self) {
+        self.discovery.devices =
+            discover_devices(&self.config.tracked_system_devices, &self.devices);
+    }
 }
 
 impl eframe::App for PopupApp {
@@ -228,9 +281,16 @@ impl eframe::App for PopupApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if !self.confirm_quit && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+        if !self.confirm_quit
+            && self.discovery.pending_confirm.is_none()
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            if self.discovery.open {
+                self.discovery.open = false;
+            } else {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
         }
 
         // 팝업이 열려 있는 동안 1초마다 데몬이 기록한 상태 파일 동기화
@@ -239,29 +299,61 @@ impl eframe::App for PopupApp {
             let latest = read_battery_state(&self.state_path);
             if latest != self.devices {
                 self.devices = latest;
-                sync_window_size(ui.ctx(), self.devices.len(), &mut self.last_window_size);
             }
         }
+        sync_window_size(
+            ui.ctx(),
+            self.devices.len(),
+            self.discovery.open,
+            &mut self.last_window_size,
+        );
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
 
-        match render_battery_card(ui, &self.devices, &mut self.confirm_quit) {
+        match render_battery_card(
+            ui,
+            &self.devices,
+            &mut self.confirm_quit,
+            &mut self.discovery,
+        ) {
             WindowAction::MinimizeToTray => {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
             WindowAction::QuitApp => {
-                let mut stdout = std::io::stdout().lock();
-                let _ = stdout.write_all(POPUP_QUIT_SIGNAL);
-                let _ = stdout.flush();
+                Self::send_signal(POPUP_QUIT_SIGNAL);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            WindowAction::AddTrackedDevice(name) => {
+                self.config.add_system_device(name);
+                Self::send_signal(POPUP_RELOAD_SIGNAL);
+                self.refresh_discovery();
+            }
+            WindowAction::RemoveTrackedDevice(name) => {
+                self.config.remove_system_device(&name);
+                Self::send_signal(POPUP_RELOAD_SIGNAL);
+                self.refresh_discovery();
+            }
+            WindowAction::RescanDiscovery => {
+                self.refresh_discovery();
             }
             WindowAction::None => {}
         }
     }
 }
 
-pub fn run_popup(state_path: PathBuf) -> eframe::Result {
+pub fn run_popup(state_path: PathBuf, start_in_discovery: bool) -> eframe::Result {
+    let config = AppConfig::load();
     let initial_devices = read_battery_state(&state_path);
-    let initial_size = compute_window_size(initial_devices.len());
+    let mut discovery = DiscoveryState::default();
+    if start_in_discovery {
+        discovery.open = true;
+        discovery.devices = discover_devices(&config.tracked_system_devices, &initial_devices);
+    }
+
+    let initial_size = if start_in_discovery {
+        DISCOVERY_WINDOW_SIZE
+    } else {
+        compute_window_size(initial_devices.len())
+    };
     let options = card_native_options(initial_size, true, false);
 
     eframe::run_native(
@@ -270,9 +362,11 @@ pub fn run_popup(state_path: PathBuf) -> eframe::Result {
         Box::new(move |_cc| {
             Ok(Box::new(PopupApp {
                 state_path,
+                config,
                 devices: initial_devices,
                 last_refresh: Instant::now(),
                 confirm_quit: false,
+                discovery,
                 last_window_size: initial_size,
             }))
         }),

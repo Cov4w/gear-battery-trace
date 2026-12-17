@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -8,18 +8,24 @@ use crate::device::{BatteryProvider, DeviceBattery, open_hid_api};
 use crate::logitech::LogitechManager;
 use crate::notifier::LowBatteryNotifier;
 use crate::razer::RazerManager;
+use crate::system_bt::SystemBtProvider;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const RESCAN_EVERY_N_TICKS: u32 = 4; // 12초마다 새 기기/절전 해제 기기 재탐색
 
-/// 등록된 모든 브랜드 프로바이더(Logitech, Razer 등) 생성
-fn create_providers() -> Vec<Box<dyn BatteryProvider>> {
-    vec![Box::new(LogitechManager::new()), Box::new(RazerManager::new())]
+/// 등록된 모든 브랜드 프로바이더(Logitech, Razer, 사용자 추가 시스템/BT) 생성
+fn create_providers(tracked_system: Arc<Mutex<Vec<String>>>) -> Vec<Box<dyn BatteryProvider>> {
+    vec![
+        Box::new(LogitechManager::new()),
+        Box::new(RazerManager::new()),
+        Box::new(SystemBtProvider::new(tracked_system)),
+    ]
 }
 
 /// 공통 멀티 브랜드 백그라운드 폴러 (상주 모드 & 저메모리 데몬 모드 공용)
 pub fn spawn_hid_poller(
     threshold: Arc<AtomicU8>,
+    tracked_system: Arc<Mutex<Vec<String>>>,
     should_continue: impl Fn() -> bool + Send + 'static,
     on_update: impl Fn(Vec<DeviceBattery>) + Send + 'static,
 ) {
@@ -32,7 +38,7 @@ pub fn spawn_hid_poller(
             }
         };
         let init_threshold = threshold.load(Ordering::Relaxed);
-        let mut providers = create_providers();
+        let mut providers = create_providers(tracked_system);
         let mut notifier =
             LowBatteryNotifier::new(init_threshold, reset_threshold_for(init_threshold));
         let mut prev_devices: Vec<DeviceBattery> = Vec::new();

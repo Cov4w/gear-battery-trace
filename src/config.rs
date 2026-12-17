@@ -9,12 +9,14 @@ pub const DEFAULT_LOW_BATTERY_THRESHOLD: u8 = 20;
 pub const THRESHOLD_PRESETS: &[u8] = &[0, 10, 15, 20, 25, 30, 40, 50];
 
 /// 영구 저장되는 사용자 설정
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     /// false = 상주 모드(원래 모드), true = 저메모리 모드(트레이 데몬 + 팝업 분리)
     pub low_memory_mode: bool,
     /// 저전력 OS 알림 기준 % (0 = 알림 끄기, 기본 20)
     pub low_battery_threshold: u8,
+    /// 사용자가 '추가 기기 탐색'에서 추적 대상으로 등록한 시스템/블루투스 기기 이름 목록
+    pub tracked_system_devices: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -22,6 +24,7 @@ impl Default for AppConfig {
         Self {
             low_memory_mode: false,
             low_battery_threshold: DEFAULT_LOW_BATTERY_THRESHOLD,
+            tracked_system_devices: Vec::new(),
         }
     }
 }
@@ -62,6 +65,26 @@ impl AppConfig {
         self.low_memory_mode
     }
 
+    pub fn add_system_device(&mut self, name: String) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || self.tracked_system_devices.iter().any(|d| d == trimmed) {
+            return false;
+        }
+        self.tracked_system_devices.push(trimmed.to_string());
+        self.save();
+        true
+    }
+
+    pub fn remove_system_device(&mut self, name: &str) -> bool {
+        let before = self.tracked_system_devices.len();
+        self.tracked_system_devices.retain(|d| d != name);
+        let removed = self.tracked_system_devices.len() != before;
+        if removed {
+            self.save();
+        }
+        removed
+    }
+
     fn parse(content: &str) -> Self {
         let mut cfg = Self::default();
         for line in content.lines() {
@@ -79,6 +102,12 @@ impl AppConfig {
                         cfg.low_battery_threshold = pct.min(100);
                     }
                 }
+                "tracked_device" => {
+                    let name = v.trim();
+                    if !name.is_empty() && !cfg.tracked_system_devices.iter().any(|d| d == name) {
+                        cfg.tracked_system_devices.push(name.to_string());
+                    }
+                }
                 _ => {}
             }
         }
@@ -86,10 +115,17 @@ impl AppConfig {
     }
 
     fn serialize(&self) -> String {
-        format!(
+        let mut out = format!(
             "low_memory_mode={}\nlow_battery_threshold={}\n",
             self.low_memory_mode, self.low_battery_threshold
-        )
+        );
+        for dev in &self.tracked_system_devices {
+            let clean = sanitize_field(dev);
+            if !clean.trim().is_empty() {
+                let _ = writeln!(out, "tracked_device={}", clean.trim());
+            }
+        }
+        out
     }
 }
 
@@ -166,6 +202,7 @@ mod tests {
         let cfg = AppConfig {
             low_memory_mode: true,
             low_battery_threshold: 15,
+            tracked_system_devices: vec!["MAJOR IV".to_string(), "AirPods".to_string()],
         };
         let parsed = AppConfig::parse(&cfg.serialize());
         assert_eq!(parsed, cfg);

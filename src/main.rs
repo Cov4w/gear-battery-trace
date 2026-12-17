@@ -9,6 +9,7 @@ mod notifier;
 mod poller;
 mod razer;
 mod resident;
+mod system_bt;
 mod tray;
 mod ui;
 
@@ -24,13 +25,15 @@ pub(crate) fn spawn_relaunch() {
 }
 
 fn main() -> eframe::Result {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some(low_memory::POPUP_ARG) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(low_memory::POPUP_ARG) {
+        let start_in_discovery = args.iter().any(|a| a == low_memory::DISCOVER_ARG);
         let path = args
-            .next()
+            .get(1)
+            .filter(|a| a.as_str() != low_memory::DISCOVER_ARG)
             .map(PathBuf::from)
             .unwrap_or_else(state_file_path);
-        return low_memory::run_popup(path);
+        return low_memory::run_popup(path, start_in_discovery);
     }
 
     let config = AppConfig::load();

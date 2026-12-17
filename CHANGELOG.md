@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-17
+
+### 기능 확장 (추가 기기 탐색 & Bluetooth/AirPods 추적)
+- **추가 기기 탐색 UI & 시스템 블루투스 프로바이더** (`src/system_bt.rs`, `src/ui.rs`, `src/tray.rs`, `src/config.rs`, `src/poller.rs`, `src/resident.rs`, `src/low_memory.rs`, `src/main.rs`):
+  - 트레이 우클릭 메뉴에 `추가 기기 탐색...` 항목 추가 (`Auto` / `Tracking` / `Trackable` / `Unsupported` 상태 목록 표시)
+  - 추적 가능한 기기 클릭 시 추가/제거 확인 오버레이(`Add to tracking?` / `Stop tracking?`)를 거쳐 `config.txt`(`tracked_device=...`)에 영구 저장 및 재시작 없이 즉시 반영 (`--popup --discover` + `RELOAD_CONFIG` 파이프 신호 지원)
+  - **OS별 분기 조회**:
+    - **macOS**: IOKit `IOPSCopyPowerSourcesByType(4)` 직접 FFI 호출(서브프로세스 0) + `"Part Identifier"` 기반으로 `AirPods (L)` / `AirPods (R)` / `AirPods (Case)` 정확 구분·정렬
+    - **Windows**: Bluetooth PnP 배터리 속성(`DEVPKEY_Device_BatteryPlusCharging`) 조회 (창 숨김 플래그 `CREATE_NO_WINDOW` 적용)
+  - 등록된 시스템 기기가 없을 때는 OS 조회를 완전히 건너뛰어 1.6 MB 저메모리·저CPU 유지
+
+### 버그 수정 (macOS 메뉴바 아이콘 사라짐)
+- **macOS 메뉴바 노치 가림 및 포그라운드 점유 수정** (`src/tray.rs`, `src/ui.rs`):
+  - 다중 기기 연결 시 메뉴바 텍스트가 길어져 MacBook 노치 뒤로 아이콘이 숨겨지던 문제를 해결하기 위해 최저 잔량 1개(` 80%`)만 간결하게 표시하도록 축소
+  - macOS `eframe` 창에도 `ActivationPolicy::Accessory`를 적용해 팝업을 열어도 상단 메뉴바를 점유·축소하지 않도록 수정
+
+### 테스트
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 26 passed / 0 failed (macOS `Part Identifier` `L→R→Case` 정렬, Windows PnP 파싱, `tracked_device` 설정 직렬화, 메뉴 액션·축약 타이틀 포매팅 검증)
+- 실제 기기 수동 테스트 (`probe_real_discovery`): `AirPods (L) 95%`, `AirPods (R) 96%`, `MAJOR IV 80%` 정상 조회 확인
+
+---
+
 ## 2026-12-16
 
 ### 기능 확장 (Razer 무선 마우스 지원)

@@ -6,10 +6,11 @@ use eframe::egui;
 use crate::config::AppConfig;
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
+use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    WindowAction, card_clear_color, card_native_options, compute_window_size, render_battery_card,
-    sync_window_size,
+    DiscoveryState, WindowAction, card_clear_color, card_native_options, compute_window_size,
+    render_battery_card, sync_window_size,
 };
 
 struct SharedBatteries {
@@ -22,17 +23,38 @@ struct ResidentApp {
     shared: Arc<Mutex<SharedBatteries>>,
     seen_version: u64,
     tray: AppTray,
+    config_state: Arc<Mutex<AppConfig>>,
+    tracked_system: Arc<Mutex<Vec<String>>>,
     visible: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
     pending_threshold_sync: Arc<Mutex<Option<u8>>>,
+    pending_open_discovery: Arc<AtomicBool>,
     confirm_quit: bool,
+    discovery: DiscoveryState,
     last_window_size: egui::Vec2,
 }
 
 impl ResidentApp {
-    fn hide_to_tray(&self, ctx: &egui::Context) {
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.discovery.open = false;
+        self.discovery.pending_confirm = None;
         self.visible.store(false, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    fn refresh_discovery(&mut self) {
+        let tracked = self
+            .tracked_system
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        self.discovery.devices = discover_devices(&tracked, &self.devices);
+    }
+
+    fn sync_tracked_system(&mut self) {
+        if let (Ok(cfg), Ok(mut tracked)) = (self.config_state.lock(), self.tracked_system.lock()) {
+            tracked.clone_from(&cfg.tracked_system_devices);
+        }
     }
 }
 
@@ -48,14 +70,28 @@ impl eframe::App for ResidentApp {
             self.hide_to_tray(ui.ctx());
         }
 
-        if !self.confirm_quit && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.hide_to_tray(ui.ctx());
+        if !self.confirm_quit
+            && self.discovery.pending_confirm.is_none()
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            if self.discovery.open {
+                self.discovery.open = false;
+            } else {
+                self.hide_to_tray(ui.ctx());
+            }
         }
 
         if let Ok(mut pending) = self.pending_threshold_sync.lock()
             && let Some(pct) = pending.take()
         {
             self.tray.set_threshold_checked(pct);
+        }
+
+        if self.pending_open_discovery.swap(false, Ordering::Relaxed) {
+            self.confirm_quit = false;
+            self.discovery.pending_confirm = None;
+            self.discovery.open = true;
+            self.refresh_discovery();
         }
 
         let mut updated = false;
@@ -68,14 +104,42 @@ impl eframe::App for ResidentApp {
         }
         if updated {
             self.tray.update_batteries(&self.devices);
-            sync_window_size(ui.ctx(), self.devices.len(), &mut self.last_window_size);
         }
 
-        match render_battery_card(ui, &self.devices, &mut self.confirm_quit) {
+        sync_window_size(
+            ui.ctx(),
+            self.devices.len(),
+            self.discovery.open,
+            &mut self.last_window_size,
+        );
+
+        match render_battery_card(
+            ui,
+            &self.devices,
+            &mut self.confirm_quit,
+            &mut self.discovery,
+        ) {
             WindowAction::MinimizeToTray => self.hide_to_tray(ui.ctx()),
             WindowAction::QuitApp => {
                 self.quitting.store(true, Ordering::Relaxed);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            WindowAction::AddTrackedDevice(name) => {
+                if let Ok(mut cfg) = self.config_state.lock() {
+                    cfg.add_system_device(name);
+                }
+                self.sync_tracked_system();
+                self.refresh_discovery();
+            }
+            WindowAction::RemoveTrackedDevice(name) => {
+                if let Ok(mut cfg) = self.config_state.lock() {
+                    cfg.remove_system_device(&name);
+                }
+                self.sync_tracked_system();
+                self.refresh_discovery();
+            }
+            WindowAction::RescanDiscovery => {
+                self.refresh_discovery();
             }
             WindowAction::None => {}
         }
@@ -96,16 +160,20 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 devices: Vec::new(),
             }));
             let threshold = Arc::new(AtomicU8::new(initial_config.low_battery_threshold));
+            let tracked_system =
+                Arc::new(Mutex::new(initial_config.tracked_system_devices.clone()));
             let visible = Arc::new(AtomicBool::new(false));
             let quitting = Arc::new(AtomicBool::new(false));
-            let config_state = Arc::new(Mutex::new(initial_config));
+            let config_state = Arc::new(Mutex::new(initial_config.clone()));
             let pending_threshold_sync = Arc::new(Mutex::new(None));
+            let pending_open_discovery = Arc::new(AtomicBool::new(false));
 
             let weak_shared: Weak<Mutex<SharedBatteries>> = Arc::downgrade(&shared);
             let poller_ctx = cc.egui_ctx.clone();
             let poller_weak_check = Weak::clone(&weak_shared);
             spawn_hid_poller(
                 Arc::clone(&threshold),
+                Arc::clone(&tracked_system),
                 move || poller_weak_check.strong_count() > 0,
                 move |devices| {
                     if let Some(arc) = weak_shared.upgrade()
@@ -124,8 +192,9 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let cb_threshold = Arc::clone(&threshold);
             let cb_config = Arc::clone(&config_state);
             let cb_pending = Arc::clone(&pending_threshold_sync);
+            let cb_discover = Arc::clone(&pending_open_discovery);
 
-            let tray = AppTray::new(initial_config, move |action| match action {
+            let tray = AppTray::new(&initial_config, move |action| match action {
                 TrayAction::ToggleWindow => {
                     let next = !cb_visible.load(Ordering::Relaxed);
                     cb_visible.store(next, Ordering::Relaxed);
@@ -134,6 +203,13 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                         cb_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                         cb_ctx.request_repaint();
                     }
+                }
+                TrayAction::OpenDiscovery => {
+                    cb_discover.store(true, Ordering::Relaxed);
+                    cb_visible.store(true, Ordering::Relaxed);
+                    cb_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    cb_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    cb_ctx.request_repaint();
                 }
                 TrayAction::SetLowBatteryThreshold(pct) => {
                     cb_threshold.store(pct, Ordering::Relaxed);
@@ -164,10 +240,14 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 shared,
                 seen_version: 0,
                 tray,
+                config_state,
+                tracked_system,
                 visible,
                 quitting,
                 pending_threshold_sync,
+                pending_open_discovery,
                 confirm_quit: false,
+                discovery: DiscoveryState::default(),
                 last_window_size: initial_size,
             }))
         }),
