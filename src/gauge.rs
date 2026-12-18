@@ -18,7 +18,14 @@ const COLOR_RED: Color32 = Color32::from_rgb(235, 87, 87);
 const COLOR_MUTED: Color32 = Color32::from_rgb(130, 140, 155);
 
 /// 오픈형(270도) 라운드 캡 도넛 게이지
-pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is_charging: bool) {
+/// `custom_color`가 지정되면 잔량별 기본 색상 대신 사용자 지정 RGB로 아크를 렌더링
+pub fn draw_donut_gauge(
+    ui: &mut egui::Ui,
+    device_name: &str,
+    percentage: u8,
+    is_charging: bool,
+    custom_color: Option<[u8; 3]>,
+) {
     let size = Vec2::splat(GAUGE_SIZE);
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter();
@@ -35,10 +42,13 @@ pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is
         COLOR_TRACK,
     );
 
-    // 2. 현재 배터리 잔량 아크 (잔량별 색상 분기 + 양 끝 둥글게)
+    // 2. 현재 배터리 잔량 아크 (사용자 지정 색상 우선, 미지정 시 잔량별 기본 색상)
     let ratio = (percentage.min(100) as f32) / 100.0;
     let active_end_deg = START_DEG + (SWEEP_DEG * ratio);
-    let gauge_color = gauge_color_for(percentage, is_charging);
+    let gauge_color = match custom_color {
+        Some([r, g, b]) => Color32::from_rgb(r, g, b),
+        None => gauge_color_for(percentage, is_charging),
+    };
 
     if percentage > 0 {
         draw_rounded_arc(
@@ -87,7 +97,7 @@ pub fn draw_donut_gauge(ui: &mut egui::Ui, device_name: &str, percentage: u8, is
     );
 }
 
-fn gauge_color_for(percentage: u8, is_charging: bool) -> Color32 {
+pub fn gauge_color_for(percentage: u8, is_charging: bool) -> Color32 {
     if is_charging || percentage >= 50 {
         COLOR_GREEN // 충전 중 또는 50% 이상: 민트 그린
     } else if percentage >= 20 {

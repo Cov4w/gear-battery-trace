@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ pub struct AppConfig {
     pub low_battery_threshold: u8,
     /// 사용자가 '추가 기기 탐색'에서 추적 대상으로 등록한 시스템/블루투스 기기 이름 목록
     pub tracked_system_devices: Vec<String>,
+    /// 사용자가 지정한 기기별 도넛 게이지 RGB 색상 (키: 기기 이름)
+    pub device_colors: HashMap<String, [u8; 3]>,
 }
 
 impl Default for AppConfig {
@@ -25,6 +28,7 @@ impl Default for AppConfig {
             low_memory_mode: false,
             low_battery_threshold: DEFAULT_LOW_BATTERY_THRESHOLD,
             tracked_system_devices: Vec::new(),
+            device_colors: HashMap::new(),
         }
     }
 }
@@ -85,6 +89,23 @@ impl AppConfig {
         removed
     }
 
+    pub fn set_device_color(&mut self, name: String, rgb: [u8; 3]) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.device_colors.insert(trimmed.to_string(), rgb);
+        self.save();
+    }
+
+    pub fn clear_device_color(&mut self, name: &str) -> bool {
+        let removed = self.device_colors.remove(name).is_some();
+        if removed {
+            self.save();
+        }
+        removed
+    }
+
     fn parse(content: &str) -> Self {
         let mut cfg = Self::default();
         for line in content.lines() {
@@ -108,6 +129,16 @@ impl AppConfig {
                         cfg.tracked_system_devices.push(name.to_string());
                     }
                 }
+                "device_color" => {
+                    if let Some((name, hex)) = v.split_once('\t')
+                        && let Some(rgb) = parse_hex_rgb(hex.trim())
+                    {
+                        let name = name.trim();
+                        if !name.is_empty() {
+                            cfg.device_colors.insert(name.to_string(), rgb);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -123,6 +154,14 @@ impl AppConfig {
             let clean = sanitize_field(dev);
             if !clean.trim().is_empty() {
                 let _ = writeln!(out, "tracked_device={}", clean.trim());
+            }
+        }
+        let mut color_entries: Vec<(&String, &[u8; 3])> = self.device_colors.iter().collect();
+        color_entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (name, [r, g, b]) in color_entries {
+            let clean = sanitize_field(name);
+            if !clean.trim().is_empty() {
+                let _ = writeln!(out, "device_color={}\t#{r:02X}{g:02X}{b:02X}", clean.trim());
             }
         }
         out
@@ -193,16 +232,32 @@ fn sanitize_field(s: &str) -> String {
     s.replace(['\t', '\r', '\n'], " ")
 }
 
+fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn config_round_trip() {
+        let mut device_colors = HashMap::new();
+        device_colors.insert("MAJOR IV".to_string(), [88, 166, 255]);
+        device_colors.insert("AirPods (L)".to_string(), [255, 95, 86]);
+
         let cfg = AppConfig {
             low_memory_mode: true,
             low_battery_threshold: 15,
             tracked_system_devices: vec!["MAJOR IV".to_string(), "AirPods".to_string()],
+            device_colors,
         };
         let parsed = AppConfig::parse(&cfg.serialize());
         assert_eq!(parsed, cfg);

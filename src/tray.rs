@@ -8,6 +8,7 @@ use crate::device::DeviceBattery;
 
 const MENU_TOGGLE_ID: &str = "toggle";
 const MENU_DISCOVER_ID: &str = "discover";
+const MENU_COLORS_ID: &str = "colors";
 const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
 const MENU_AUTOSTART_ID: &str = "autostart";
 const MENU_THRESHOLD_PREFIX: &str = "threshold:";
@@ -21,6 +22,7 @@ const MAX_TOOLTIP_UTF16_UNITS: usize = 127;
 pub enum TrayAction {
     ToggleWindow,
     OpenDiscovery,
+    OpenColors,
     ToggleLowMemoryMode,
     ToggleAutoStart,
     SetLowBatteryThreshold(u8),
@@ -47,8 +49,10 @@ impl AppTray {
         let menu = Menu::new();
         let toggle_item = MenuItem::with_id(MENU_TOGGLE_ID, "열기 / 숨기기", true, None);
         let discover_item = MenuItem::with_id(MENU_DISCOVER_ID, "추가 기기 탐색...", true, None);
+        let colors_item = MenuItem::with_id(MENU_COLORS_ID, "색상 변경...", true, None);
         let _ = menu.append(&toggle_item);
         let _ = menu.append(&discover_item);
+        let _ = menu.append(&colors_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
 
         // 설정 서브메뉴
@@ -171,6 +175,7 @@ fn parse_menu_action(id: &str) -> Option<TrayAction> {
     match id {
         MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
         MENU_DISCOVER_ID => Some(TrayAction::OpenDiscovery),
+        MENU_COLORS_ID => Some(TrayAction::OpenColors),
         MENU_LOW_MEMORY_ID => Some(TrayAction::ToggleLowMemoryMode),
         MENU_AUTOSTART_ID => Some(TrayAction::ToggleAutoStart),
         MENU_QUIT_ID => Some(TrayAction::Quit),
@@ -293,6 +298,7 @@ mod tests {
             parse_menu_action("discover"),
             Some(TrayAction::OpenDiscovery)
         );
+        assert_eq!(parse_menu_action("colors"), Some(TrayAction::OpenColors));
         assert_eq!(
             parse_menu_action("low_memory_mode"),
             Some(TrayAction::ToggleLowMemoryMode)

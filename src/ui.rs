@@ -1,5 +1,10 @@
+use std::collections::HashMap;
+
 use eframe::egui;
 
+use crate::color_picker::{
+    COLOR_PICKER_WINDOW_SIZE, ColorEditorState, ColorPickerAction, draw_color_editor_panel,
+};
 use crate::device::DeviceBattery;
 use crate::gauge;
 use crate::system_bt::{DiscoveredDevice, DiscoveryStatus};
@@ -59,6 +64,8 @@ pub enum WindowAction {
     AddTrackedDevice(String),
     RemoveTrackedDevice(String),
     RescanDiscovery,
+    SetDeviceColor { name: String, rgb: [u8; 3] },
+    ClearDeviceColor(String),
 }
 
 pub fn compute_window_size(device_count: usize) -> egui::Vec2 {
@@ -103,11 +110,12 @@ pub fn card_native_options(
     options
 }
 
-/// 공통 ESC 키 처리: 탐색 화면이 열려 있으면 닫고, 일반 카드에서는 창 숨김/닫기 여부(true)를 반환
+/// 공통 ESC 키 처리: 서브 패널(탐색/색상)이 열려 있으면 닫고, 일반 카드에서는 창 숨김/닫기 여부(true)를 반환
 pub fn handle_card_escape(
     ui: &egui::Ui,
     confirm_quit: bool,
     discovery: &mut DiscoveryState,
+    color_editor: &mut ColorEditorState,
 ) -> bool {
     if confirm_quit || discovery.pending_confirm.is_some() {
         return false;
@@ -115,7 +123,10 @@ pub fn handle_card_escape(
     if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         return false;
     }
-    if discovery.open {
+    if color_editor.open {
+        color_editor.open = false;
+        false
+    } else if discovery.open {
         discovery.open = false;
         false
     } else {
@@ -127,9 +138,12 @@ pub fn sync_window_size(
     ctx: &egui::Context,
     device_count: usize,
     discovery_open: bool,
+    color_editor_open: bool,
     last_size: &mut egui::Vec2,
 ) {
-    let target_size = if discovery_open {
+    let target_size = if color_editor_open {
+        COLOR_PICKER_WINDOW_SIZE
+    } else if discovery_open {
         DISCOVERY_WINDOW_SIZE
     } else {
         compute_window_size(device_count)
@@ -140,14 +154,16 @@ pub fn sync_window_size(
     }
 }
 
-/// 공통 도넛 게이지 카드 & 추가 기기 탐색 UI 렌더링 (상주 모드 & --popup 모드 공용)
+/// 공통 도넛 게이지 카드, 추가 기기 탐색 & 색상 변경 UI 렌더링 (상주 모드 & --popup 모드 공용)
 /// - 상단에 마우스를 올리면 OS 스타일에 맞는 종료(×) / 최소화(−) 버튼 표시
 /// - 종료 버튼 클릭 시 확인 오버레이를 한 번 거쳐 최종 종료
 pub fn render_battery_card(
     ui: &mut egui::Ui,
     devices: &[DeviceBattery],
+    device_colors: &HashMap<String, [u8; 3]>,
     confirm_quit: &mut bool,
     discovery: &mut DiscoveryState,
+    color_editor: &mut ColorEditorState,
 ) -> WindowAction {
     let mut action = WindowAction::None;
 
@@ -191,31 +207,37 @@ pub fn render_battery_card(
                 over_control = hovered;
             }
 
+            if color_editor.open {
+                match draw_color_editor_panel(ui, devices, device_colors, color_editor) {
+                    ColorPickerAction::Apply { device_name, rgb } => {
+                        action = WindowAction::SetDeviceColor {
+                            name: device_name,
+                            rgb,
+                        };
+                    }
+                    ColorPickerAction::Reset { device_name } => {
+                        action = WindowAction::ClearDeviceColor(device_name);
+                    }
+                    ColorPickerAction::None => {}
+                }
+
+                handle_window_drag(ui, top_hover_zone, over_control);
+                return;
+            }
+
             if discovery.open {
                 let disc_action = draw_discovery_panel(ui, discovery);
                 if disc_action != WindowAction::None {
                     action = disc_action;
                 }
 
-                // 탐색 화면에서는 상단 바 드래그로 창 이동 (리스트 클릭·스크롤 방해 방지)
-                if !over_control {
-                    let drag_resp = ui.interact(
-                        top_hover_zone,
-                        ui.scope_id().with("window_drag"),
-                        egui::Sense::drag(),
-                    );
-                    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
-                }
+                handle_window_drag(ui, top_hover_zone, over_control);
                 return;
             }
 
             if devices.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.add(
-                        egui::Label::new("Searching for wireless devices...").selectable(false),
-                    );
+                    ui.add(egui::Label::new("Searching for wireless devices...").selectable(false));
                 });
             } else {
                 ui.add_space(TOP_CONTROLS_OFFSET);
@@ -223,11 +245,13 @@ pub fn render_battery_card(
                     for row in devices.chunks(MAX_COLUMNS) {
                         ui.horizontal(|ui| {
                             for dev in row {
+                                let custom_color = device_colors.get(dev.name.as_ref()).copied();
                                 gauge::draw_donut_gauge(
                                     ui,
                                     &dev.name,
                                     dev.percentage,
                                     dev.is_charging,
+                                    custom_color,
                                 );
                             }
                         });
@@ -236,20 +260,24 @@ pub fn render_battery_card(
             }
 
             // 컨트롤 버튼 위가 아닐 때만 카드 어디든 드래그해서 창 이동
-            // (검색 중 문구 위에서도 동작하도록 본문 렌더링 뒤에 배치)
-            if !over_control {
-                let drag_resp = ui.interact(
-                    card_rect,
-                    ui.scope_id().with("window_drag"),
-                    egui::Sense::drag(),
-                );
-                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-            }
+            handle_window_drag(ui, card_rect, over_control);
         });
 
     action
+}
+
+fn handle_window_drag(ui: &mut egui::Ui, drag_rect: egui::Rect, over_control: bool) {
+    if over_control {
+        return;
+    }
+    let drag_resp = ui.interact(
+        drag_rect,
+        ui.scope_id().with("window_drag"),
+        egui::Sense::drag(),
+    );
+    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
 }
 
 /// 추가 기기 탐색 화면 렌더링
@@ -324,9 +352,7 @@ fn draw_discovery_panel(ui: &mut egui::Ui, discovery: &mut DiscoveryState) -> Wi
                 );
 
                 let (badge_text, badge_color) = match dev.status {
-                    DiscoveryStatus::BuiltInTracking(pct) => {
-                        (format!("Auto {pct}%"), ACCENT_BLUE)
-                    }
+                    DiscoveryStatus::BuiltInTracking(pct) => (format!("Auto {pct}%"), ACCENT_BLUE),
                     DiscoveryStatus::UserTracking(Some(pct)) => {
                         (format!("Tracking {pct}%"), ACCENT_GREEN)
                     }

@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-12-18
+
+### 기능 확장 (기기별 도넛 게이지 커스텀 색상 변경)
+- **다크 테마 RGB/HSL 색상 선택기 구현** (`src/color_picker.rs`, `src/tray.rs`, `src/ui.rs`, `src/gauge.rs`, `src/config.rs`, `src/resident.rs`, `src/low_memory.rs`, `src/main.rs`):
+  - 트레이 우클릭 메뉴에 `색상 변경...` 항목 추가 (상주 모드 및 저메모리 모드 `--popup --colors` 지원)
+  - 상단 기기 선택 칩에서 추적 중인 기기를 선택하고, 24색 기본 팔레트 · GPU 정점 보간 `egui::Mesh` 2D Hue×Saturation 스펙트럼 · 세로 명도(Lightness) 바 · `R`/`G`/`B` 수치 입력으로 도넛 게이지 색상을 지정하거나 기본 자동 색상으로 초기화(`Reset Default`)
+  - `config.txt`에 `device_color=<기기명>\t#RRGGBB` 형식으로 영구 저장
+
+### 리팩터링
+- **UI 드래그·색상 조회·창 포커스 헬퍼 통합** (`src/ui.rs`, `src/color_picker.rs`, `src/resident.rs`):
+  - `ui.rs`의 3곳에 중복된 창 드래그 처리 로직을 `handle_window_drag()`로 통합
+  - `color_picker.rs`의 기기 색상 조회 로직을 `resolve_device_color()`로 통합
+  - `resident.rs`의 창 표시·포커스 전환 로직을 `show_and_focus_window()`로 추출
+
+### 테스트
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 28 passed / 0 failed (`hsl_rgb_round_trip_for_primary_and_custom_colors`, `device_color` 설정 직렬화, `colors` 메뉴 액션 파싱 추가)
+
+---
+
 ## 2026-12-17
 
 ### 기능 확장 (추가 기기 탐색 & Bluetooth/AirPods 추적)

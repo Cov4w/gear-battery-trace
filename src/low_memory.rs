@@ -12,6 +12,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
+use crate::color_picker::{COLOR_PICKER_WINDOW_SIZE, ColorEditorState};
 use crate::config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
@@ -24,9 +25,17 @@ use crate::ui::{
 
 pub const POPUP_ARG: &str = "--popup";
 pub const DISCOVER_ARG: &str = "--discover";
+pub const COLORS_ARG: &str = "--colors";
 const POPUP_QUIT_SIGNAL: &str = "QUIT";
 const POPUP_RELOAD_SIGNAL: &str = "RELOAD_CONFIG";
 const POPUP_SYNC_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupStartMode {
+    Normal,
+    Discovery,
+    Colors,
+}
 
 // ============================================================================
 // 저메모리 트레이 데몬 (GUI/GPU 없이 상주, 클릭 시 --popup 서브프로세스 실행)
@@ -60,7 +69,7 @@ impl LowMemoryDaemon {
         }
     }
 
-    fn spawn_popup(&mut self, open_discovery: bool) {
+    fn spawn_popup(&mut self, mode: PopupStartMode) {
         write_battery_state(&self.state_path, &self.latest_devices);
         let Ok(exe) = std::env::current_exe() else {
             return;
@@ -68,8 +77,14 @@ impl LowMemoryDaemon {
 
         let mut cmd = Command::new(exe);
         cmd.arg(POPUP_ARG).arg(&self.state_path);
-        if open_discovery {
-            cmd.arg(DISCOVER_ARG);
+        match mode {
+            PopupStartMode::Normal => {}
+            PopupStartMode::Discovery => {
+                cmd.arg(DISCOVER_ARG);
+            }
+            PopupStartMode::Colors => {
+                cmd.arg(COLORS_ARG);
+            }
         }
 
         if let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() {
@@ -103,12 +118,12 @@ impl LowMemoryDaemon {
             let _ = child.wait();
             return;
         }
-        self.spawn_popup(false);
+        self.spawn_popup(PopupStartMode::Normal);
     }
 
-    fn open_discovery_popup(&mut self) {
+    fn open_popup_mode(&mut self, mode: PopupStartMode) {
         self.kill_popup();
-        self.spawn_popup(true);
+        self.spawn_popup(mode);
     }
 }
 
@@ -156,7 +171,10 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 self.toggle_popup();
             }
             DaemonEvent::Tray(TrayAction::OpenDiscovery) => {
-                self.open_discovery_popup();
+                self.open_popup_mode(PopupStartMode::Discovery);
+            }
+            DaemonEvent::Tray(TrayAction::OpenColors) => {
+                self.open_popup_mode(PopupStartMode::Colors);
             }
             DaemonEvent::Tray(TrayAction::SetLowBatteryThreshold(pct)) => {
                 self.config.set_low_battery_threshold(pct);
@@ -266,6 +284,7 @@ struct PopupApp {
     last_refresh: Instant,
     confirm_quit: bool,
     discovery: DiscoveryState,
+    color_editor: ColorEditorState,
     last_window_size: egui::Vec2,
 }
 
@@ -288,7 +307,7 @@ impl eframe::App for PopupApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery) {
+        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery, &mut self.color_editor) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -305,6 +324,7 @@ impl eframe::App for PopupApp {
             ui.ctx(),
             self.devices.len(),
             self.discovery.open,
+            self.color_editor.open,
             &mut self.last_window_size,
         );
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
@@ -312,8 +332,10 @@ impl eframe::App for PopupApp {
         match render_battery_card(
             ui,
             &self.devices,
+            &self.config.device_colors,
             &mut self.confirm_quit,
             &mut self.discovery,
+            &mut self.color_editor,
         ) {
             WindowAction::MinimizeToTray => {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -335,24 +357,38 @@ impl eframe::App for PopupApp {
             WindowAction::RescanDiscovery => {
                 self.refresh_discovery();
             }
+            WindowAction::SetDeviceColor { name, rgb } => {
+                self.config.set_device_color(name, rgb);
+                Self::send_signal(POPUP_RELOAD_SIGNAL);
+            }
+            WindowAction::ClearDeviceColor(name) => {
+                self.config.clear_device_color(&name);
+                Self::send_signal(POPUP_RELOAD_SIGNAL);
+                self.color_editor
+                    .select_device(name, &self.devices, &self.config.device_colors);
+            }
             WindowAction::None => {}
         }
     }
 }
 
-pub fn run_popup(state_path: PathBuf, start_in_discovery: bool) -> eframe::Result {
+pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Result {
     let config = AppConfig::load();
     let initial_devices = read_battery_state(&state_path);
     let mut discovery = DiscoveryState::default();
-    if start_in_discovery {
-        discovery.open = true;
-        discovery.devices = discover_devices(&config.tracked_system_devices, &initial_devices);
-    }
+    let mut color_editor = ColorEditorState::default();
 
-    let initial_size = if start_in_discovery {
-        DISCOVERY_WINDOW_SIZE
-    } else {
-        compute_window_size(initial_devices.len())
+    let initial_size = match start_mode {
+        PopupStartMode::Discovery => {
+            discovery.open = true;
+            discovery.devices = discover_devices(&config.tracked_system_devices, &initial_devices);
+            DISCOVERY_WINDOW_SIZE
+        }
+        PopupStartMode::Colors => {
+            color_editor.open_for_devices(&initial_devices, &config.device_colors);
+            COLOR_PICKER_WINDOW_SIZE
+        }
+        PopupStartMode::Normal => compute_window_size(initial_devices.len()),
     };
     let options = card_native_options(initial_size, true, false);
 
@@ -367,6 +403,7 @@ pub fn run_popup(state_path: PathBuf, start_in_discovery: bool) -> eframe::Resul
                 last_refresh: Instant::now(),
                 confirm_quit: false,
                 discovery,
+                color_editor,
                 last_window_size: initial_size,
             }))
         }),

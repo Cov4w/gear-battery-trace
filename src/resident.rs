@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use eframe::egui;
 
+use crate::color_picker::ColorEditorState;
 use crate::config::AppConfig;
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
@@ -20,6 +22,7 @@ struct SharedBatteries {
 
 struct ResidentApp {
     devices: Vec<DeviceBattery>,
+    device_colors: HashMap<String, [u8; 3]>,
     shared: Arc<Mutex<SharedBatteries>>,
     seen_version: u64,
     tray: AppTray,
@@ -30,8 +33,10 @@ struct ResidentApp {
     pending_threshold_sync: Arc<Mutex<Option<u8>>>,
     pending_autostart_sync: Arc<Mutex<Option<bool>>>,
     pending_open_discovery: Arc<AtomicBool>,
+    pending_open_colors: Arc<AtomicBool>,
     confirm_quit: bool,
     discovery: DiscoveryState,
+    color_editor: ColorEditorState,
     last_window_size: egui::Vec2,
 }
 
@@ -39,6 +44,7 @@ impl ResidentApp {
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
         self.discovery.open = false;
         self.discovery.pending_confirm = None;
+        self.color_editor.open = false;
         self.visible.store(false, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
@@ -71,7 +77,7 @@ impl eframe::App for ResidentApp {
             self.hide_to_tray(ui.ctx());
         }
 
-        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery) {
+        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery, &mut self.color_editor) {
             self.hide_to_tray(ui.ctx());
         }
 
@@ -89,9 +95,18 @@ impl eframe::App for ResidentApp {
 
         if self.pending_open_discovery.swap(false, Ordering::Relaxed) {
             self.confirm_quit = false;
+            self.color_editor.open = false;
             self.discovery.pending_confirm = None;
             self.discovery.open = true;
             self.refresh_discovery();
+        }
+
+        if self.pending_open_colors.swap(false, Ordering::Relaxed) {
+            self.confirm_quit = false;
+            self.discovery.open = false;
+            self.discovery.pending_confirm = None;
+            self.color_editor
+                .open_for_devices(&self.devices, &self.device_colors);
         }
 
         let mut updated = false;
@@ -110,14 +125,17 @@ impl eframe::App for ResidentApp {
             ui.ctx(),
             self.devices.len(),
             self.discovery.open,
+            self.color_editor.open,
             &mut self.last_window_size,
         );
 
         match render_battery_card(
             ui,
             &self.devices,
+            &self.device_colors,
             &mut self.confirm_quit,
             &mut self.discovery,
+            &mut self.color_editor,
         ) {
             WindowAction::MinimizeToTray => self.hide_to_tray(ui.ctx()),
             WindowAction::QuitApp => {
@@ -141,9 +159,30 @@ impl eframe::App for ResidentApp {
             WindowAction::RescanDiscovery => {
                 self.refresh_discovery();
             }
+            WindowAction::SetDeviceColor { name, rgb } => {
+                if let Ok(mut cfg) = self.config_state.lock() {
+                    cfg.set_device_color(name.clone(), rgb);
+                }
+                self.device_colors.insert(name, rgb);
+            }
+            WindowAction::ClearDeviceColor(name) => {
+                if let Ok(mut cfg) = self.config_state.lock() {
+                    cfg.clear_device_color(&name);
+                }
+                self.device_colors.remove(&name);
+                self.color_editor
+                    .select_device(name, &self.devices, &self.device_colors);
+            }
             WindowAction::None => {}
         }
     }
+}
+
+fn show_and_focus_window(ctx: &egui::Context, visible: &AtomicBool) {
+    visible.store(true, Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
 }
 
 /// 상주 모드 (단일 프로세스 eframe + 트레이)
@@ -168,6 +207,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let pending_threshold_sync = Arc::new(Mutex::new(None));
             let pending_autostart_sync = Arc::new(Mutex::new(None));
             let pending_open_discovery = Arc::new(AtomicBool::new(false));
+            let pending_open_colors = Arc::new(AtomicBool::new(false));
 
             let weak_shared: Weak<Mutex<SharedBatteries>> = Arc::downgrade(&shared);
             let poller_ctx = cc.egui_ctx.clone();
@@ -195,23 +235,24 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let cb_pending = Arc::clone(&pending_threshold_sync);
             let cb_autostart = Arc::clone(&pending_autostart_sync);
             let cb_discover = Arc::clone(&pending_open_discovery);
+            let cb_colors = Arc::clone(&pending_open_colors);
 
             let tray = AppTray::new(&initial_config, move |action| match action {
                 TrayAction::ToggleWindow => {
-                    let next = !cb_visible.load(Ordering::Relaxed);
-                    cb_visible.store(next, Ordering::Relaxed);
-                    cb_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(next));
-                    if next {
-                        cb_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                        cb_ctx.request_repaint();
+                    if cb_visible.load(Ordering::Relaxed) {
+                        cb_visible.store(false, Ordering::Relaxed);
+                        cb_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    } else {
+                        show_and_focus_window(&cb_ctx, &cb_visible);
                     }
                 }
                 TrayAction::OpenDiscovery => {
                     cb_discover.store(true, Ordering::Relaxed);
-                    cb_visible.store(true, Ordering::Relaxed);
-                    cb_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    cb_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    cb_ctx.request_repaint();
+                    show_and_focus_window(&cb_ctx, &cb_visible);
+                }
+                TrayAction::OpenColors => {
+                    cb_colors.store(true, Ordering::Relaxed);
+                    show_and_focus_window(&cb_ctx, &cb_visible);
                 }
                 TrayAction::SetLowBatteryThreshold(pct) => {
                     cb_threshold.store(pct, Ordering::Relaxed);
@@ -247,6 +288,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
 
             Ok(Box::new(ResidentApp {
                 devices: Vec::new(),
+                device_colors: initial_config.device_colors,
                 shared,
                 seen_version: 0,
                 tray,
@@ -257,8 +299,10 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 pending_threshold_sync,
                 pending_autostart_sync,
                 pending_open_discovery,
+                pending_open_colors,
                 confirm_quit: false,
                 discovery: DiscoveryState::default(),
+                color_editor: ColorEditorState::default(),
                 last_window_size: initial_size,
             }))
         }),
