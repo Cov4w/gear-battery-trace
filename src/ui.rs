@@ -15,14 +15,26 @@ pub const DISCOVERY_WINDOW_SIZE: egui::Vec2 = egui::vec2(360.0, 340.0);
 
 const CARD_BG: egui::Color32 = egui::Color32::from_rgb(13, 17, 23);
 const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(48, 54, 61);
-const ROW_BG: egui::Color32 = egui::Color32::from_rgb(20, 26, 35);
-const ROW_BG_HOVER: egui::Color32 = egui::Color32::from_rgb(28, 36, 48);
+pub(crate) const ROW_BG: egui::Color32 = egui::Color32::from_rgb(20, 26, 35);
+pub(crate) const ROW_BG_HOVER: egui::Color32 = egui::Color32::from_rgb(28, 36, 48);
+pub(crate) const BTN_BG: egui::Color32 = egui::Color32::from_rgb(38, 45, 56);
 const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(22, 27, 34);
 const DIALOG_BORDER: egui::Color32 = egui::Color32::from_rgb(56, 64, 74);
-const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(139, 148, 158);
+pub(crate) const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(139, 148, 158);
 const ACCENT_GREEN: egui::Color32 = egui::Color32::from_rgb(82, 214, 129);
 const ACCENT_AMBER: egui::Color32 = egui::Color32::from_rgb(245, 185, 66);
 const ACCENT_BLUE: egui::Color32 = egui::Color32::from_rgb(88, 166, 255);
+
+/// 공용 다크 슬레이트 보조 버튼 생성 헬퍼
+pub(crate) fn dark_button(label: &str, font_size: f32) -> egui::Button<'_> {
+    egui::Button::new(
+        egui::RichText::new(label)
+            .size(font_size)
+            .color(egui::Color32::from_rgb(220, 226, 234)),
+    )
+    .fill(BTN_BG)
+    .corner_radius(6.0)
+}
 
 // Windows OpenGL(glow)에서는 투명 둥근 모서리 바깥쪽이 하얗게 비칠 수 있어 직각 불투명 카드 사용
 #[cfg(target_os = "windows")]
@@ -52,6 +64,103 @@ pub struct DiscoveryState {
     pub open: bool,
     pub devices: Vec<DiscoveredDevice>,
     pub pending_confirm: Option<ConfirmDeviceAction>,
+}
+
+/// 상주 모드(`ResidentApp`)와 팝업 프로세스(`PopupApp`)가 공용으로 사용하는 카드 UI 상태
+#[derive(Debug)]
+pub struct CardViewState {
+    pub confirm_quit: bool,
+    pub discovery: DiscoveryState,
+    pub color_editor: ColorEditorState,
+    last_window_size: egui::Vec2,
+}
+
+impl CardViewState {
+    pub fn new(initial_size: egui::Vec2) -> Self {
+        Self {
+            confirm_quit: false,
+            discovery: DiscoveryState::default(),
+            color_editor: ColorEditorState::default(),
+            last_window_size: initial_size,
+        }
+    }
+
+    pub fn close_subpanels(&mut self) {
+        self.confirm_quit = false;
+        self.discovery.open = false;
+        self.discovery.pending_confirm = None;
+        self.color_editor.open = false;
+        self.color_editor.selected_device = None;
+    }
+
+    pub fn open_discovery(&mut self, devices: Vec<DiscoveredDevice>) {
+        self.close_subpanels();
+        self.discovery.open = true;
+        self.discovery.devices = devices;
+    }
+
+    pub fn open_colors(&mut self) {
+        self.close_subpanels();
+        self.color_editor.open_list();
+    }
+
+    /// 공통 ESC 키 처리:
+    /// - 색상 RGB 선택(2단계) → 기기 목록(1단계) → 도넛 카드
+    /// - 탐색 화면 → 도넛 카드
+    /// - 일반 카드 → 창 숨김/닫기(true)
+    pub fn handle_escape(&mut self, ui: &egui::Ui) -> bool {
+        if self.confirm_quit || self.discovery.pending_confirm.is_some() {
+            return false;
+        }
+        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return false;
+        }
+        if self.color_editor.open {
+            if self.color_editor.selected_device.is_some() {
+                self.color_editor.selected_device = None;
+            } else {
+                self.color_editor.open = false;
+            }
+            false
+        } else if self.discovery.open {
+            self.discovery.open = false;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn sync_window_size(&mut self, ctx: &egui::Context, device_count: usize) {
+        let target_size = if self.color_editor.open {
+            self.color_editor.window_size()
+        } else if self.discovery.open {
+            DISCOVERY_WINDOW_SIZE
+        } else {
+            compute_window_size(device_count)
+        };
+        if target_size != self.last_window_size {
+            self.last_window_size = target_size;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        ui: &mut egui::Ui,
+        devices: &[DeviceBattery],
+        known_devices: &[String],
+        device_colors: &HashMap<String, [u8; 3]>,
+    ) -> WindowAction {
+        render_battery_card(
+            ui,
+            devices,
+            known_devices,
+            device_colors,
+            &mut self.confirm_quit,
+            &mut self.discovery,
+            &mut self.color_editor,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,61 +217,10 @@ pub fn card_native_options(
     options
 }
 
-/// 공통 ESC 키 처리:
-/// - 색상 RGB 선택(2단계) → 기기 목록(1단계) → 도넛 카드
-/// - 탐색 화면 → 도넛 카드
-/// - 일반 카드 → 창 숨김/닫기(true)
-pub fn handle_card_escape(
-    ui: &egui::Ui,
-    confirm_quit: bool,
-    discovery: &mut DiscoveryState,
-    color_editor: &mut ColorEditorState,
-) -> bool {
-    if confirm_quit || discovery.pending_confirm.is_some() {
-        return false;
-    }
-    if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        return false;
-    }
-    if color_editor.open {
-        if color_editor.selected_device.is_some() {
-            color_editor.selected_device = None;
-        } else {
-            color_editor.open = false;
-        }
-        false
-    } else if discovery.open {
-        discovery.open = false;
-        false
-    } else {
-        true
-    }
-}
-
-pub fn sync_window_size(
-    ctx: &egui::Context,
-    device_count: usize,
-    discovery_open: bool,
-    color_editor: &ColorEditorState,
-    last_size: &mut egui::Vec2,
-) {
-    let target_size = if color_editor.open {
-        color_editor.window_size()
-    } else if discovery_open {
-        DISCOVERY_WINDOW_SIZE
-    } else {
-        compute_window_size(device_count)
-    };
-    if target_size != *last_size {
-        *last_size = target_size;
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
-    }
-}
-
 /// 공통 도넛 게이지 카드, 추가 기기 탐색 & 색상 변경 UI 렌더링 (상주 모드 & --popup 모드 공용)
 /// - 상단에 마우스를 올리면 OS 스타일에 맞는 종료(×) / 최소화(−) 버튼 표시
 /// - 종료 버튼 클릭 시 확인 오버레이를 한 번 거쳐 최종 종료
-pub fn render_battery_card(
+fn render_battery_card(
     ui: &mut egui::Ui,
     devices: &[DeviceBattery],
     known_devices: &[String],
@@ -307,25 +365,10 @@ fn draw_discovery_panel(ui: &mut egui::Ui, discovery: &mut DiscoveryState) -> Wi
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            let back_btn = egui::Button::new(
-                egui::RichText::new("Back")
-                    .size(11.5)
-                    .color(egui::Color32::from_rgb(220, 226, 234)),
-            )
-            .fill(egui::Color32::from_rgb(38, 45, 56))
-            .corner_radius(6.0);
-            if ui.add(back_btn).clicked() {
+            if ui.add(dark_button("Back", 11.5)).clicked() {
                 discovery.open = false;
             }
-
-            let refresh_btn = egui::Button::new(
-                egui::RichText::new("Refresh")
-                    .size(11.5)
-                    .color(egui::Color32::from_rgb(220, 226, 234)),
-            )
-            .fill(egui::Color32::from_rgb(38, 45, 56))
-            .corner_radius(6.0);
-            if ui.add(refresh_btn).clicked() {
+            if ui.add(dark_button("Refresh", 11.5)).clicked() {
                 action = WindowAction::RescanDiscovery;
             }
         });
@@ -515,14 +558,10 @@ fn draw_confirm_dialog(
 
                 ui.columns(2, |cols| {
                     cols[0].vertical_centered_justified(|ui| {
-                        let cancel_btn = egui::Button::new(
-                            egui::RichText::new("Cancel")
-                                .size(12.5)
-                                .color(egui::Color32::from_rgb(220, 226, 234)),
-                        )
-                        .fill(egui::Color32::from_rgb(38, 45, 56))
-                        .corner_radius(6.0);
-                        if ui.add_sized(spec.button_size, cancel_btn).clicked() {
+                        if ui
+                            .add_sized(spec.button_size, dark_button("Cancel", 12.5))
+                            .clicked()
+                        {
                             outcome = ConfirmOutcome::Cancelled;
                         }
                     });

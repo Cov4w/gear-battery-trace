@@ -73,13 +73,12 @@ impl AppConfig {
     }
 
     pub fn add_system_device(&mut self, name: String) -> bool {
-        let trimmed = name.trim();
-        if trimmed.is_empty() || self.tracked_system_devices.iter().any(|d| d == trimmed) {
-            return false;
+        if push_unique(&mut self.tracked_system_devices, &name) {
+            self.save();
+            true
+        } else {
+            false
         }
-        self.tracked_system_devices.push(trimmed.to_string());
-        self.save();
-        true
     }
 
     pub fn remove_system_device(&mut self, name: &str) -> bool {
@@ -99,11 +98,7 @@ impl AppConfig {
     {
         let mut added = false;
         for name in names {
-            let trimmed = name.as_ref().trim();
-            if !trimmed.is_empty() && !self.known_devices.iter().any(|d| d == trimmed) {
-                self.known_devices.push(trimmed.to_string());
-                added = true;
-            }
+            added |= push_unique(&mut self.known_devices, name.as_ref());
         }
         if added {
             self.save();
@@ -146,16 +141,10 @@ impl AppConfig {
                     }
                 }
                 "tracked_device" => {
-                    let name = v.trim();
-                    if !name.is_empty() && !cfg.tracked_system_devices.iter().any(|d| d == name) {
-                        cfg.tracked_system_devices.push(name.to_string());
-                    }
+                    push_unique(&mut cfg.tracked_system_devices, v);
                 }
                 "known_device" => {
-                    let name = v.trim();
-                    if !name.is_empty() && !cfg.known_devices.iter().any(|d| d == name) {
-                        cfg.known_devices.push(name.to_string());
-                    }
+                    push_unique(&mut cfg.known_devices, v);
                 }
                 "device_color" => {
                     if let Some((name, hex)) = v.split_once('\t')
@@ -260,6 +249,15 @@ fn parse_battery_state(content: &str) -> Vec<DeviceBattery> {
         });
     }
     out
+}
+
+fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || list.iter().any(|item| item == trimmed) {
+        return false;
+    }
+    list.push(trimmed.to_string());
+    true
 }
 
 fn sanitize_field(s: &str) -> String {

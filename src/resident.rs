@@ -4,15 +4,13 @@ use std::sync::{Arc, Mutex, Weak};
 
 use eframe::egui;
 
-use crate::color_picker::ColorEditorState;
 use crate::config::AppConfig;
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    DiscoveryState, WindowAction, card_clear_color, card_native_options, compute_window_size,
-    handle_card_escape, render_battery_card, sync_window_size,
+    CardViewState, WindowAction, card_clear_color, card_native_options, compute_window_size,
 };
 
 struct SharedBatteries {
@@ -35,18 +33,12 @@ struct ResidentApp {
     pending_autostart_sync: Arc<Mutex<Option<bool>>>,
     pending_open_discovery: Arc<AtomicBool>,
     pending_open_colors: Arc<AtomicBool>,
-    confirm_quit: bool,
-    discovery: DiscoveryState,
-    color_editor: ColorEditorState,
-    last_window_size: egui::Vec2,
+    view: CardViewState,
 }
 
 impl ResidentApp {
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
-        self.discovery.open = false;
-        self.discovery.pending_confirm = None;
-        self.color_editor.open = false;
-        self.color_editor.selected_device = None;
+        self.view.close_subpanels();
         self.visible.store(false, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
@@ -57,7 +49,7 @@ impl ResidentApp {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        self.discovery.devices = discover_devices(&tracked, &self.devices);
+        self.view.discovery.devices = discover_devices(&tracked, &self.devices);
     }
 
     fn sync_tracked_system(&mut self) {
@@ -79,7 +71,7 @@ impl eframe::App for ResidentApp {
             self.hide_to_tray(ui.ctx());
         }
 
-        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery, &mut self.color_editor) {
+        if self.view.handle_escape(ui) {
             self.hide_to_tray(ui.ctx());
         }
 
@@ -96,18 +88,17 @@ impl eframe::App for ResidentApp {
         }
 
         if self.pending_open_discovery.swap(false, Ordering::Relaxed) {
-            self.confirm_quit = false;
-            self.color_editor.open = false;
-            self.discovery.pending_confirm = None;
-            self.discovery.open = true;
-            self.refresh_discovery();
+            let tracked = self
+                .tracked_system
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let found = discover_devices(&tracked, &self.devices);
+            self.view.open_discovery(found);
         }
 
         if self.pending_open_colors.swap(false, Ordering::Relaxed) {
-            self.confirm_quit = false;
-            self.discovery.open = false;
-            self.discovery.pending_confirm = None;
-            self.color_editor.open_list();
+            self.view.open_colors();
         }
 
         let mut updated = false;
@@ -127,23 +118,12 @@ impl eframe::App for ResidentApp {
             }
         }
 
-        sync_window_size(
-            ui.ctx(),
-            self.devices.len(),
-            self.discovery.open,
-            &self.color_editor,
-            &mut self.last_window_size,
-        );
+        self.view.sync_window_size(ui.ctx(), self.devices.len());
 
-        match render_battery_card(
-            ui,
-            &self.devices,
-            &self.known_devices,
-            &self.device_colors,
-            &mut self.confirm_quit,
-            &mut self.discovery,
-            &mut self.color_editor,
-        ) {
+        match self
+            .view
+            .render(ui, &self.devices, &self.known_devices, &self.device_colors)
+        {
             WindowAction::MinimizeToTray => self.hide_to_tray(ui.ctx()),
             WindowAction::QuitApp => {
                 self.quitting.store(true, Ordering::Relaxed);
@@ -177,7 +157,8 @@ impl eframe::App for ResidentApp {
                     cfg.clear_device_color(&name);
                 }
                 self.device_colors.remove(&name);
-                self.color_editor
+                self.view
+                    .color_editor
                     .select_device(name, &self.devices, &self.device_colors);
             }
             WindowAction::None => {}
@@ -308,10 +289,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 pending_autostart_sync,
                 pending_open_discovery,
                 pending_open_colors,
-                confirm_quit: false,
-                discovery: DiscoveryState::default(),
-                color_editor: ColorEditorState::default(),
-                last_window_size: initial_size,
+                view: CardViewState::new(initial_size),
             }))
         }),
     )

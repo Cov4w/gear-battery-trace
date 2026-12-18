@@ -4,16 +4,13 @@ use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 use crate::device::DeviceBattery;
 use crate::gauge;
+use crate::ui::{BTN_BG, ROW_BG, ROW_BG_HOVER, TEXT_MUTED, dark_button};
 
 pub const COLOR_LIST_WINDOW_SIZE: Vec2 = egui::vec2(360.0, 340.0);
 pub const COLOR_PICKER_WINDOW_SIZE: Vec2 = egui::vec2(468.0, 380.0);
 
-const TEXT_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
-const ROW_BG: Color32 = Color32::from_rgb(20, 26, 35);
-const ROW_BG_HOVER: Color32 = Color32::from_rgb(28, 36, 48);
 const ROW_BORDER: Color32 = Color32::from_rgb(36, 42, 52);
 const ROW_BORDER_HOVER: Color32 = Color32::from_rgb(72, 84, 100);
-const BTN_BG: Color32 = Color32::from_rgb(38, 45, 56);
 
 /// Windows 기본 색 팔레트를 다크 테마 도넛 게이지에 맞게 정선한 24색 (6열 × 4행)
 const BASIC_PALETTE: [[u8; 3]; 24] = [
@@ -193,14 +190,7 @@ fn draw_device_list_step(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(10.0);
-            let back_btn = egui::Button::new(
-                egui::RichText::new("Back")
-                    .size(11.5)
-                    .color(Color32::from_rgb(220, 226, 234)),
-            )
-            .fill(BTN_BG)
-            .corner_radius(6.0);
-            if ui.add(back_btn).clicked() {
+            if ui.add(dark_button("Back", 11.5)).clicked() {
                 state.open = false;
             }
         });
@@ -329,14 +319,7 @@ fn draw_rgb_picker_step(
     ui.add_space(24.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        let back_btn = egui::Button::new(
-            egui::RichText::new("← Devices")
-                .size(11.5)
-                .color(Color32::from_rgb(220, 226, 234)),
-        )
-        .fill(BTN_BG)
-        .corner_radius(6.0);
-        if ui.add(back_btn).clicked() {
+        if ui.add(dark_button("← Devices", 11.5)).clicked() {
             state.selected_device = None;
             return;
         }

@@ -13,10 +13,10 @@
   - `config.txt`에 `device_color=<기기명>\t#RRGGBB` 및 `known_device=<기기명>` 형식으로 영구 저장
 
 ### 리팩터링
-- **UI 드래그·색상 조회·창 포커스 헬퍼 통합** (`src/ui.rs`, `src/color_picker.rs`, `src/resident.rs`):
-  - `ui.rs`의 3곳에 중복된 창 드래그 처리 로직을 `handle_window_drag()`로 통합
-  - `color_picker.rs`의 기기 색상 조회 로직을 `resolve_device_color()`로 통합
-  - `resident.rs`의 창 표시·포커스 전환 로직을 `show_and_focus_window()`로 추출
+- **카드 UI 상태 캡슐화 및 공용 스타일·헬퍼 통합** (`src/ui.rs`, `src/color_picker.rs`, `src/resident.rs`, `src/low_memory.rs`, `src/config.rs`):
+  - `ResidentApp`·`PopupApp`의 중복 UI 상태 필드와 전환·`ESC`·창 크기 동기화를 `CardViewState`로 캡슐화
+  - `ui.rs`·`color_picker.rs`의 공용 테마 상수·`dark_button()`·`handle_window_drag()`·`resolve_device_color()`·`show_and_focus_window()` 통합
+  - `config.rs`의 중복 기기 리스트 삽입을 `push_unique()` 헬퍼로 정리
 
 ### 테스트
 - `cargo clippy --all-targets`: 경고 0개

@@ -12,15 +12,15 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
-use crate::color_picker::{COLOR_LIST_WINDOW_SIZE, ColorEditorState};
+use crate::color_picker::COLOR_LIST_WINDOW_SIZE;
 use crate::config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    DISCOVERY_WINDOW_SIZE, DiscoveryState, WindowAction, card_clear_color, card_native_options,
-    compute_window_size, handle_card_escape, render_battery_card, sync_window_size,
+    CardViewState, DISCOVERY_WINDOW_SIZE, WindowAction, card_clear_color, card_native_options,
+    compute_window_size,
 };
 
 pub const POPUP_ARG: &str = "--popup";
@@ -284,10 +284,7 @@ struct PopupApp {
     config: AppConfig,
     devices: Vec<DeviceBattery>,
     last_refresh: Instant,
-    confirm_quit: bool,
-    discovery: DiscoveryState,
-    color_editor: ColorEditorState,
-    last_window_size: egui::Vec2,
+    view: CardViewState,
 }
 
 impl PopupApp {
@@ -298,7 +295,7 @@ impl PopupApp {
     }
 
     fn refresh_discovery(&mut self) {
-        self.discovery.devices =
+        self.view.discovery.devices =
             discover_devices(&self.config.tracked_system_devices, &self.devices);
     }
 }
@@ -309,7 +306,7 @@ impl eframe::App for PopupApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if handle_card_escape(ui, self.confirm_quit, &mut self.discovery, &mut self.color_editor) {
+        if self.view.handle_escape(ui) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -322,23 +319,14 @@ impl eframe::App for PopupApp {
                 self.devices = latest;
             }
         }
-        sync_window_size(
-            ui.ctx(),
-            self.devices.len(),
-            self.discovery.open,
-            &self.color_editor,
-            &mut self.last_window_size,
-        );
+        self.view.sync_window_size(ui.ctx(), self.devices.len());
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
 
-        match render_battery_card(
+        match self.view.render(
             ui,
             &self.devices,
             &self.config.known_devices,
             &self.config.device_colors,
-            &mut self.confirm_quit,
-            &mut self.discovery,
-            &mut self.color_editor,
         ) {
             WindowAction::MinimizeToTray => {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -367,8 +355,11 @@ impl eframe::App for PopupApp {
             WindowAction::ClearDeviceColor(name) => {
                 self.config.clear_device_color(&name);
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
-                self.color_editor
-                    .select_device(name, &self.devices, &self.config.device_colors);
+                self.view.color_editor.select_device(
+                    name,
+                    &self.devices,
+                    &self.config.device_colors,
+                );
             }
             WindowAction::None => {}
         }
@@ -378,21 +369,22 @@ impl eframe::App for PopupApp {
 pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Result {
     let config = AppConfig::load();
     let initial_devices = read_battery_state(&state_path);
-    let mut discovery = DiscoveryState::default();
-    let mut color_editor = ColorEditorState::default();
 
     let initial_size = match start_mode {
-        PopupStartMode::Discovery => {
-            discovery.open = true;
-            discovery.devices = discover_devices(&config.tracked_system_devices, &initial_devices);
-            DISCOVERY_WINDOW_SIZE
-        }
-        PopupStartMode::Colors => {
-            color_editor.open_list();
-            COLOR_LIST_WINDOW_SIZE
-        }
+        PopupStartMode::Discovery => DISCOVERY_WINDOW_SIZE,
+        PopupStartMode::Colors => COLOR_LIST_WINDOW_SIZE,
         PopupStartMode::Normal => compute_window_size(initial_devices.len()),
     };
+    let mut view = CardViewState::new(initial_size);
+    match start_mode {
+        PopupStartMode::Discovery => {
+            let found = discover_devices(&config.tracked_system_devices, &initial_devices);
+            view.open_discovery(found);
+        }
+        PopupStartMode::Colors => view.open_colors(),
+        PopupStartMode::Normal => {}
+    }
+
     let options = card_native_options(initial_size, true, false);
 
     eframe::run_native(
@@ -404,10 +396,7 @@ pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Res
                 config,
                 devices: initial_devices,
                 last_refresh: Instant::now(),
-                confirm_quit: false,
-                discovery,
-                color_editor,
-                last_window_size: initial_size,
+                view,
             }))
         }),
     )
