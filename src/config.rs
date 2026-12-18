@@ -18,6 +18,8 @@ pub struct AppConfig {
     pub low_battery_threshold: u8,
     /// 사용자가 '추가 기기 탐색'에서 추적 대상으로 등록한 시스템/블루투스 기기 이름 목록
     pub tracked_system_devices: Vec<String>,
+    /// 한 번이라도 연결되어 배터리가 조회된 기기 이름 기록 (색상 변경 목록용)
+    pub known_devices: Vec<String>,
     /// 사용자가 지정한 기기별 도넛 게이지 RGB 색상 (키: 기기 이름)
     pub device_colors: HashMap<String, [u8; 3]>,
 }
@@ -28,6 +30,7 @@ impl Default for AppConfig {
             low_memory_mode: false,
             low_battery_threshold: DEFAULT_LOW_BATTERY_THRESHOLD,
             tracked_system_devices: Vec::new(),
+            known_devices: Vec::new(),
             device_colors: HashMap::new(),
         }
     }
@@ -89,6 +92,25 @@ impl AppConfig {
         removed
     }
 
+    pub fn record_known_devices<I, S>(&mut self, names: I) -> bool
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut added = false;
+        for name in names {
+            let trimmed = name.as_ref().trim();
+            if !trimmed.is_empty() && !self.known_devices.iter().any(|d| d == trimmed) {
+                self.known_devices.push(trimmed.to_string());
+                added = true;
+            }
+        }
+        if added {
+            self.save();
+        }
+        added
+    }
+
     pub fn set_device_color(&mut self, name: String, rgb: [u8; 3]) {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -129,6 +151,12 @@ impl AppConfig {
                         cfg.tracked_system_devices.push(name.to_string());
                     }
                 }
+                "known_device" => {
+                    let name = v.trim();
+                    if !name.is_empty() && !cfg.known_devices.iter().any(|d| d == name) {
+                        cfg.known_devices.push(name.to_string());
+                    }
+                }
                 "device_color" => {
                     if let Some((name, hex)) = v.split_once('\t')
                         && let Some(rgb) = parse_hex_rgb(hex.trim())
@@ -154,6 +182,12 @@ impl AppConfig {
             let clean = sanitize_field(dev);
             if !clean.trim().is_empty() {
                 let _ = writeln!(out, "tracked_device={}", clean.trim());
+            }
+        }
+        for dev in &self.known_devices {
+            let clean = sanitize_field(dev);
+            if !clean.trim().is_empty() {
+                let _ = writeln!(out, "known_device={}", clean.trim());
             }
         }
         let mut color_entries: Vec<(&String, &[u8; 3])> = self.device_colors.iter().collect();
@@ -257,6 +291,10 @@ mod tests {
             low_memory_mode: true,
             low_battery_threshold: 15,
             tracked_system_devices: vec!["MAJOR IV".to_string(), "AirPods".to_string()],
+            known_devices: vec![
+                "Razer DeathAdder V3 HyperSpeed".to_string(),
+                "MAJOR IV".to_string(),
+            ],
             device_colors,
         };
         let parsed = AppConfig::parse(&cfg.serialize());

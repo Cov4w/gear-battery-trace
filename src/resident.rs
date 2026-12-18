@@ -22,6 +22,7 @@ struct SharedBatteries {
 
 struct ResidentApp {
     devices: Vec<DeviceBattery>,
+    known_devices: Vec<String>,
     device_colors: HashMap<String, [u8; 3]>,
     shared: Arc<Mutex<SharedBatteries>>,
     seen_version: u64,
@@ -45,6 +46,7 @@ impl ResidentApp {
         self.discovery.open = false;
         self.discovery.pending_confirm = None;
         self.color_editor.open = false;
+        self.color_editor.selected_device = None;
         self.visible.store(false, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
@@ -105,8 +107,7 @@ impl eframe::App for ResidentApp {
             self.confirm_quit = false;
             self.discovery.open = false;
             self.discovery.pending_confirm = None;
-            self.color_editor
-                .open_for_devices(&self.devices, &self.device_colors);
+            self.color_editor.open_list();
         }
 
         let mut updated = false;
@@ -119,19 +120,25 @@ impl eframe::App for ResidentApp {
         }
         if updated {
             self.tray.update_batteries(&self.devices);
+            if let Ok(mut cfg) = self.config_state.lock()
+                && cfg.record_known_devices(self.devices.iter().map(|d| d.name.as_ref()))
+            {
+                self.known_devices.clone_from(&cfg.known_devices);
+            }
         }
 
         sync_window_size(
             ui.ctx(),
             self.devices.len(),
             self.discovery.open,
-            self.color_editor.open,
+            &self.color_editor,
             &mut self.last_window_size,
         );
 
         match render_battery_card(
             ui,
             &self.devices,
+            &self.known_devices,
             &self.device_colors,
             &mut self.confirm_quit,
             &mut self.discovery,
@@ -288,6 +295,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
 
             Ok(Box::new(ResidentApp {
                 devices: Vec::new(),
+                known_devices: initial_config.known_devices,
                 device_colors: initial_config.device_colors,
                 shared,
                 seen_version: 0,

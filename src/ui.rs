@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use eframe::egui;
 
-use crate::color_picker::{
-    COLOR_PICKER_WINDOW_SIZE, ColorEditorState, ColorPickerAction, draw_color_editor_panel,
-};
+use crate::color_picker::{ColorEditorState, ColorPickerAction, draw_color_editor_panel};
 use crate::device::DeviceBattery;
 use crate::gauge;
 use crate::system_bt::{DiscoveredDevice, DiscoveryStatus};
@@ -110,7 +108,10 @@ pub fn card_native_options(
     options
 }
 
-/// 공통 ESC 키 처리: 서브 패널(탐색/색상)이 열려 있으면 닫고, 일반 카드에서는 창 숨김/닫기 여부(true)를 반환
+/// 공통 ESC 키 처리:
+/// - 색상 RGB 선택(2단계) → 기기 목록(1단계) → 도넛 카드
+/// - 탐색 화면 → 도넛 카드
+/// - 일반 카드 → 창 숨김/닫기(true)
 pub fn handle_card_escape(
     ui: &egui::Ui,
     confirm_quit: bool,
@@ -124,7 +125,11 @@ pub fn handle_card_escape(
         return false;
     }
     if color_editor.open {
-        color_editor.open = false;
+        if color_editor.selected_device.is_some() {
+            color_editor.selected_device = None;
+        } else {
+            color_editor.open = false;
+        }
         false
     } else if discovery.open {
         discovery.open = false;
@@ -138,11 +143,11 @@ pub fn sync_window_size(
     ctx: &egui::Context,
     device_count: usize,
     discovery_open: bool,
-    color_editor_open: bool,
+    color_editor: &ColorEditorState,
     last_size: &mut egui::Vec2,
 ) {
-    let target_size = if color_editor_open {
-        COLOR_PICKER_WINDOW_SIZE
+    let target_size = if color_editor.open {
+        color_editor.window_size()
     } else if discovery_open {
         DISCOVERY_WINDOW_SIZE
     } else {
@@ -160,6 +165,7 @@ pub fn sync_window_size(
 pub fn render_battery_card(
     ui: &mut egui::Ui,
     devices: &[DeviceBattery],
+    known_devices: &[String],
     device_colors: &HashMap<String, [u8; 3]>,
     confirm_quit: &mut bool,
     discovery: &mut DiscoveryState,
@@ -208,7 +214,13 @@ pub fn render_battery_card(
             }
 
             if color_editor.open {
-                match draw_color_editor_panel(ui, devices, device_colors, color_editor) {
+                match draw_color_editor_panel(
+                    ui,
+                    devices,
+                    known_devices,
+                    device_colors,
+                    color_editor,
+                ) {
                     ColorPickerAction::Apply { device_name, rgb } => {
                         action = WindowAction::SetDeviceColor {
                             name: device_name,

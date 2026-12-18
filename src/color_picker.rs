@@ -5,13 +5,14 @@ use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use crate::device::DeviceBattery;
 use crate::gauge;
 
-pub const COLOR_PICKER_WINDOW_SIZE: Vec2 = egui::vec2(468.0, 390.0);
+pub const COLOR_LIST_WINDOW_SIZE: Vec2 = egui::vec2(360.0, 340.0);
+pub const COLOR_PICKER_WINDOW_SIZE: Vec2 = egui::vec2(468.0, 380.0);
 
 const TEXT_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
-const CHIP_BG: Color32 = Color32::from_rgb(20, 26, 35);
-const CHIP_BG_ACTIVE: Color32 = Color32::from_rgb(33, 43, 58);
-const CHIP_BORDER: Color32 = Color32::from_rgb(48, 54, 61);
-const CHIP_BORDER_ACTIVE: Color32 = Color32::from_rgb(88, 166, 255);
+const ROW_BG: Color32 = Color32::from_rgb(20, 26, 35);
+const ROW_BG_HOVER: Color32 = Color32::from_rgb(28, 36, 48);
+const ROW_BORDER: Color32 = Color32::from_rgb(36, 42, 52);
+const ROW_BORDER_HOVER: Color32 = Color32::from_rgb(72, 84, 100);
 const BTN_BG: Color32 = Color32::from_rgb(38, 45, 56);
 
 /// Windows 기본 색 팔레트를 다크 테마 도넛 게이지에 맞게 정선한 24색 (6열 × 4행)
@@ -52,6 +53,7 @@ pub enum ColorPickerAction {
 #[derive(Debug)]
 pub struct ColorEditorState {
     pub open: bool,
+    /// None = 1단계(기기 목록 화면), Some(name) = 2단계(해당 기기 RGB 색상 선택 화면)
     pub selected_device: Option<String>,
     pub hue: f32,   // 0.0..=360.0
     pub sat: f32,   // 0.0..=1.0
@@ -75,17 +77,17 @@ impl Default for ColorEditorState {
 }
 
 impl ColorEditorState {
-    pub fn open_for_devices(
-        &mut self,
-        devices: &[DeviceBattery],
-        device_colors: &HashMap<String, [u8; 3]>,
-    ) {
+    /// 1단계(이전에 연결했던 기기 목록) 화면으로 열기
+    pub fn open_list(&mut self) {
         self.open = true;
-        let names = collect_editable_device_names(devices, device_colors);
-        if let Some(first) = names.first() {
-            self.select_device(first.clone(), devices, device_colors);
+        self.selected_device = None;
+    }
+
+    pub fn window_size(&self) -> Vec2 {
+        if self.selected_device.is_some() {
+            COLOR_PICKER_WINDOW_SIZE
         } else {
-            self.selected_device = None;
+            COLOR_LIST_WINDOW_SIZE
         }
     }
 
@@ -128,9 +130,10 @@ fn resolve_device_color(
     }
 }
 
-/// 현재 연결된 기기 + 이미 색상이 저장된 기기 이름 목록(중복 제거) 반환
+/// 현재 연결된 기기 + 이전에 연결했던 기기 + 색상이 저장된 기기 이름 목록(중복 제거) 반환
 fn collect_editable_device_names(
     devices: &[DeviceBattery],
+    known_devices: &[String],
     device_colors: &HashMap<String, [u8; 3]>,
 ) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -138,6 +141,11 @@ fn collect_editable_device_names(
         let name = d.name.to_string();
         if !names.contains(&name) {
             names.push(name);
+        }
+    }
+    for name in known_devices {
+        if !names.contains(name) {
+            names.push(name.clone());
         }
     }
     let mut saved: Vec<&String> = device_colors.keys().collect();
@@ -150,15 +158,30 @@ fn collect_editable_device_names(
     names
 }
 
-/// 색상 변경 패널 전체 렌더링
+/// 색상 변경 패널 렌더링 (1단계: 기기 목록 → 2단계: 선택한 기기의 RGB 색상 선택기)
 pub fn draw_color_editor_panel(
     ui: &mut egui::Ui,
     devices: &[DeviceBattery],
+    known_devices: &[String],
     device_colors: &HashMap<String, [u8; 3]>,
     state: &mut ColorEditorState,
 ) -> ColorPickerAction {
-    let mut action = ColorPickerAction::None;
+    if state.selected_device.is_none() {
+        draw_device_list_step(ui, devices, known_devices, device_colors, state);
+        ColorPickerAction::None
+    } else {
+        draw_rgb_picker_step(ui, device_colors, state)
+    }
+}
 
+/// 1단계: 현재 연결 + 이전 연결 이력이 있는 기기 목록
+fn draw_device_list_step(
+    ui: &mut egui::Ui,
+    devices: &[DeviceBattery],
+    known_devices: &[String],
+    device_colors: &HashMap<String, [u8; 3]>,
+    state: &mut ColorEditorState,
+) {
     ui.add_space(24.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
@@ -183,83 +206,153 @@ pub fn draw_color_editor_panel(
         });
     });
 
-    ui.add_space(6.0);
-
-    // 1. 기기 선택 칩 목록
-    let names = collect_editable_device_names(devices, device_colors);
-    if names.is_empty() {
-        ui.add_space(100.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("No tracked devices found.")
-                    .size(13.0)
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new("Connect a device or add one in 'Discover Devices'.")
-                    .size(11.0)
-                    .color(TEXT_MUTED),
-            );
-        });
-        return ColorPickerAction::None;
-    }
-
-    if state
-        .selected_device
-        .as_ref()
-        .is_none_or(|sel| !names.contains(sel))
-    {
-        state.select_device(names[0].clone(), devices, device_colors);
-    }
-
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("color_device_chips")
-            .max_height(32.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for name in &names {
-                        let is_selected = state.selected_device.as_deref() == Some(name.as_str());
-                        let dot_color = resolve_device_color(name, devices, device_colors);
-
-                        let chip = egui::Button::new(
-                            egui::RichText::new(format!("● {name}"))
-                                .size(11.5)
-                                .color(if is_selected {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_rgb(190, 200, 212)
-                                }),
-                        )
-                        .fill(if is_selected { CHIP_BG_ACTIVE } else { CHIP_BG })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if is_selected {
-                                CHIP_BORDER_ACTIVE
-                            } else {
-                                CHIP_BORDER
-                            },
-                        ))
-                        .corner_radius(14.0);
-
-                        let resp = ui.add(chip);
-                        // 칩 왼쪽에 실제 적용 색상 점 오버레이
-                        let dot_pos = Pos2::new(resp.rect.left() + 11.5, resp.rect.center().y);
-                        ui.painter().circle_filled(dot_pos, 4.0, dot_color);
-
-                        if resp.clicked() {
-                            state.select_device(name.clone(), devices, device_colors);
-                        }
-                    }
-                });
-            });
+        ui.label(
+            egui::RichText::new("Select a device to customize its gauge color.")
+                .size(11.0)
+                .color(TEXT_MUTED),
+        );
     });
-
     ui.add_space(10.0);
 
-    // 2. 본문 2컬럼 (좌: 기본 색 팔레트 + 미리보기, 우: 2D 스펙트럼 + 명도 바 + RGB/HSL 입력)
+    let names = collect_editable_device_names(devices, known_devices, device_colors);
+    egui::ScrollArea::vertical()
+        .id_salt("color_device_list")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if names.is_empty() {
+                ui.add_space(64.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("No previously connected devices.")
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("Connect a device first to customize its color.")
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                return;
+            }
+
+            for name in &names {
+                let connected = devices.iter().find(|d| d.name.as_ref() == name);
+                let dot_color = resolve_device_color(name, devices, device_colors);
+                let status_line = match connected {
+                    Some(d) => format!("Connected · {}%", d.percentage),
+                    None => "Previously connected".to_string(),
+                };
+                let color_badge = match device_colors.get(name) {
+                    Some(&[r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}  ›"),
+                    None => "Default  ›".to_string(),
+                };
+
+                let row_width = (ui.available_width() - 20.0).max(180.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(row_width, 46.0), Sense::click());
+
+                    let bg = if resp.hovered() { ROW_BG_HOVER } else { ROW_BG };
+                    let border = Stroke::new(
+                        1.0,
+                        if resp.hovered() {
+                            ROW_BORDER_HOVER
+                        } else {
+                            ROW_BORDER
+                        },
+                    );
+                    ui.painter()
+                        .rect(rect, 8.0, bg, border, egui::StrokeKind::Inside);
+
+                    let painter = ui.painter();
+                    // 좌측 현재 적용 색상 원형 인디케이터
+                    let dot_center = Pos2::new(rect.left() + 18.0, rect.center().y);
+                    painter.circle_filled(dot_center, 6.5, dot_color);
+                    painter.circle_stroke(
+                        dot_center,
+                        6.5,
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 45)),
+                    );
+
+                    painter.text(
+                        Pos2::new(rect.left() + 34.0, rect.top() + 16.0),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        egui::FontId::proportional(13.0),
+                        Color32::WHITE,
+                    );
+                    painter.text(
+                        Pos2::new(rect.left() + 34.0, rect.top() + 32.0),
+                        egui::Align2::LEFT_CENTER,
+                        status_line,
+                        egui::FontId::proportional(10.5),
+                        TEXT_MUTED,
+                    );
+                    painter.text(
+                        Pos2::new(rect.right() - 12.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        color_badge,
+                        egui::FontId::proportional(11.5),
+                        if device_colors.contains_key(name) {
+                            Color32::from_rgb(210, 220, 232)
+                        } else {
+                            TEXT_MUTED
+                        },
+                    );
+
+                    if resp.clicked() {
+                        state.select_device(name.clone(), devices, device_colors);
+                    }
+                });
+                ui.add_space(6.0);
+            }
+        });
+}
+
+/// 2단계: 선택한 기기의 RGB/HSL 색상 선택 화면
+fn draw_rgb_picker_step(
+    ui: &mut egui::Ui,
+    device_colors: &HashMap<String, [u8; 3]>,
+    state: &mut ColorEditorState,
+) -> ColorPickerAction {
+    let mut action = ColorPickerAction::None;
+    let Some(selected_name) = state.selected_device.clone() else {
+        return ColorPickerAction::None;
+    };
+
+    ui.add_space(24.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        let back_btn = egui::Button::new(
+            egui::RichText::new("← Devices")
+                .size(11.5)
+                .color(Color32::from_rgb(220, 226, 234)),
+        )
+        .fill(BTN_BG)
+        .corner_radius(6.0);
+        if ui.add(back_btn).clicked() {
+            state.selected_device = None;
+            return;
+        }
+
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(&selected_name)
+                .size(14.5)
+                .strong()
+                .color(Color32::WHITE),
+        );
+    });
+
+    ui.add_space(12.0);
+
+    // 본문 2컬럼 (좌: 기본 색 팔레트 + 미리보기, 우: 2D 스펙트럼 + 명도 바 + RGB 입력)
     ui.horizontal(|ui| {
         ui.add_space(10.0);
 
@@ -282,7 +375,8 @@ pub fn draw_color_editor_panel(
             let [r, g, b] = state.rgb;
             let preview_color = Color32::from_rgb(r, g, b);
             ui.horizontal(|ui| {
-                let (swatch_rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 38.0), Sense::hover());
+                let (swatch_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(54.0, 38.0), Sense::hover());
                 ui.painter().rect(
                     swatch_rect,
                     8.0,
@@ -317,9 +411,9 @@ pub fn draw_color_editor_panel(
         // [우측 컬럼] 2D Hue×Sat 스펙트럼 + 명도 세로 바 + R/G/B 입력
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                draw_hue_sat_spectrum(ui, state, egui::vec2(210.0, 170.0));
+                draw_hue_sat_spectrum(ui, state, egui::vec2(210.0, 178.0));
                 ui.add_space(10.0);
-                draw_lightness_bar(ui, state, egui::vec2(20.0, 170.0));
+                draw_lightness_bar(ui, state, egui::vec2(20.0, 178.0));
             });
 
             ui.add_space(12.0);
@@ -340,50 +434,48 @@ pub fn draw_color_editor_panel(
         });
     });
 
-    ui.add_space(14.0);
+    ui.add_space(16.0);
 
-    // 3. 하단 액션 버튼 (Reset Default / Apply)
+    // 하단 액션 버튼 (Reset Default / Apply Color)
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        if let Some(ref sel_name) = state.selected_device {
-            let has_custom = device_colors.contains_key(sel_name);
-            let reset_btn = egui::Button::new(
-                egui::RichText::new("Reset Default")
+        let has_custom = device_colors.contains_key(&selected_name);
+        let reset_btn = egui::Button::new(
+            egui::RichText::new("Reset Default")
+                .size(12.0)
+                .color(if has_custom {
+                    Color32::from_rgb(220, 226, 234)
+                } else {
+                    TEXT_MUTED
+                }),
+        )
+        .fill(BTN_BG)
+        .corner_radius(6.0);
+
+        if ui.add_enabled(has_custom, reset_btn).clicked() {
+            action = ColorPickerAction::Reset {
+                device_name: selected_name.clone(),
+            };
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(10.0);
+            let apply_btn = egui::Button::new(
+                egui::RichText::new("Apply Color")
                     .size(12.0)
-                    .color(if has_custom {
-                        Color32::from_rgb(220, 226, 234)
-                    } else {
-                        TEXT_MUTED
-                    }),
+                    .strong()
+                    .color(Color32::WHITE),
             )
-            .fill(BTN_BG)
+            .fill(Color32::from_rgb(46, 160, 67))
             .corner_radius(6.0);
 
-            if ui.add_enabled(has_custom, reset_btn).clicked() {
-                action = ColorPickerAction::Reset {
-                    device_name: sel_name.clone(),
+            if ui.add_sized([110.0, 28.0], apply_btn).clicked() {
+                action = ColorPickerAction::Apply {
+                    device_name: selected_name.clone(),
+                    rgb: state.rgb,
                 };
             }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(10.0);
-                let apply_btn = egui::Button::new(
-                    egui::RichText::new("Apply Color")
-                        .size(12.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(Color32::from_rgb(46, 160, 67))
-                .corner_radius(6.0);
-
-                if ui.add_sized([110.0, 28.0], apply_btn).clicked() {
-                    action = ColorPickerAction::Apply {
-                        device_name: sel_name.clone(),
-                        rgb: state.rgb,
-                    };
-                }
-            });
-        }
+        });
     });
 
     action

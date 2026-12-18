@@ -12,7 +12,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
-use crate::color_picker::{COLOR_PICKER_WINDOW_SIZE, ColorEditorState};
+use crate::color_picker::{COLOR_LIST_WINDOW_SIZE, ColorEditorState};
 use crate::config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
 use crate::device::DeviceBattery;
 use crate::poller::spawn_hid_poller;
@@ -156,6 +156,8 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
         match event {
             DaemonEvent::BatteriesUpdated(devices) => {
                 self.latest_devices = devices;
+                self.config
+                    .record_known_devices(self.latest_devices.iter().map(|d| d.name.as_ref()));
                 if let Some(ref tray) = self.tray {
                     tray.update_batteries(&self.latest_devices);
                 }
@@ -324,7 +326,7 @@ impl eframe::App for PopupApp {
             ui.ctx(),
             self.devices.len(),
             self.discovery.open,
-            self.color_editor.open,
+            &self.color_editor,
             &mut self.last_window_size,
         );
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
@@ -332,6 +334,7 @@ impl eframe::App for PopupApp {
         match render_battery_card(
             ui,
             &self.devices,
+            &self.config.known_devices,
             &self.config.device_colors,
             &mut self.confirm_quit,
             &mut self.discovery,
@@ -385,8 +388,8 @@ pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Res
             DISCOVERY_WINDOW_SIZE
         }
         PopupStartMode::Colors => {
-            color_editor.open_for_devices(&initial_devices, &config.device_colors);
-            COLOR_PICKER_WINDOW_SIZE
+            color_editor.open_list();
+            COLOR_LIST_WINDOW_SIZE
         }
         PopupStartMode::Normal => compute_window_size(initial_devices.len()),
     };
