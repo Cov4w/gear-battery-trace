@@ -66,16 +66,31 @@ cargo build --release
 > **자동 빌드 다운로드 (Windows `.exe` / macOS `.app.zip`)**: `master` 푸시 또는 `v*` 태그 푸시 시 GitHub Actions(`.github/workflows/release.yml`)가 Windows 단독 `.exe`와 macOS `.app.zip`을 자동 빌드합니다. GitHub 저장소의 **Actions → 최신 실행 → Artifacts** 또는 **Releases**에서 바로 다운로드할 수 있습니다.
 
 ```bash
-
-# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, 히스테리시스, 설정/상태 직렬화, UI/트레이 포매팅 등)
+# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Bluetooth/AirPods, Windows 자동 실행, 히스테리시스 등 27건)
 cargo test
 
 # 실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트
 cargo test probe_real_razer -- --ignored --nocapture
 
+# 실제 연결된 Bluetooth/AirPods·HID 기기 탐색 수동 테스트
+cargo test probe_real_discovery -- --ignored --nocapture
+
 # 실제 OS 알림 수동 테스트
 cargo test send_real_os_notification -- --ignored --nocapture
 ```
+
+### 배포 파일 실행 안내 (macOS / Windows)
+
+- **macOS (`Gear-Battery-Trace-macos-arm64.zip`)**:
+  1. 압축을 풀어 `Gear Battery Trace.app`을 `/Applications`로 이동
+  2. 최초 1회 터미널에서 Gatekeeper 격리 해제:
+     ```bash
+     xattr -cr "/Applications/Gear Battery Trace.app"
+     ```
+  3. 실행 후 USB/Razer 마우스 조회 시 `시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링`에서 앱 권한 허용 후 재실행
+- **Windows (`gear-battery-trace.exe`)**:
+  - 정적 CRT(`+crt-static`)가 적용된 단독 실행 파일입니다.
+  - 최초 실행 시 Windows SmartScreen 경고가 뜨면 **`추가 정보` → `실행`**을 선택하세요.
 
 ---
 
@@ -116,14 +131,14 @@ gear-battery-trace/
     ├── main.rs           # CLI 인자(`--popup`, `--discover`) 분기 및 실행 모드 진입점
     ├── autostart.rs      # Windows 시작 시 자동 실행(HKCU\...\Run 레지스트리) 등록/해제
     ├── config.rs         # 사용자 설정 영구 저장 및 저메모리 모드 배터리 스냅샷 직렬화
-    ├── device.rs         # 브랜드 독립 도메인 모델(DeviceBattery), BatteryProvider 트레이트, 공용 BatteryCache
+    ├── device.rs         # 브랜드 독립 도메인 모델(DeviceBattery), BatteryProvider, BatteryCache, 공용 HID/재시도 헬퍼
     ├── logitech.rs       # Logitech HID++ 2.0 기기 스캔, 프로토콜 자동 감지 및 배터리 조회
     ├── razer.rs          # Razer 90바이트 HID Feature Report 기기 스캔 및 배터리/충전 조회
     ├── system_bt.rs      # 추가 기기 탐색 및 사용자 등록 Bluetooth/시스템 기기 프로바이더 (macOS IOKit / Windows PnP)
     ├── poller.rs         # 공통 백그라운드 멀티 브랜드(Logitech/Razer/Bluetooth) 폴링 스레드 및 알림 연동
     ├── resident.rs       # 상주 모드 (단일 프로세스 eframe + 트레이)
     ├── low_memory.rs     # 저메모리 트레이 데몬(winit) 및 --popup 서브프로세스
-    ├── ui.rs             # 다중 기기 카드 UI, OS별 상단 호버 컨트롤, 종료 확인 오버레이
+    ├── ui.rs             # 다중 기기 카드 UI, 추가 기기 탐색 리스트, OS별 상단 호버 컨트롤, 확인 오버레이
     ├── gauge.rs          # egui Painter 기반 270도 오픈형 도넛 게이지 위젯
     ├── notifier.rs       # 기기별 저전력 OS 알림 및 히스테리시스 상태 관리
     └── tray.rs           # 크로스플랫폼 시스템 트레이 아이콘/메뉴 및 잔량 표시
