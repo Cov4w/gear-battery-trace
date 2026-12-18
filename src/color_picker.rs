@@ -4,13 +4,10 @@ use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 use crate::device::DeviceBattery;
 use crate::gauge;
-use crate::ui::{BTN_BG, ROW_BG, ROW_BG_HOVER, TEXT_MUTED, dark_button};
+use crate::ui::{BTN_BG, TEXT_MUTED, dark_button, draw_list_row_rect};
 
 pub const COLOR_LIST_WINDOW_SIZE: Vec2 = egui::vec2(360.0, 340.0);
 pub const COLOR_PICKER_WINDOW_SIZE: Vec2 = egui::vec2(468.0, 380.0);
-
-const ROW_BORDER: Color32 = Color32::from_rgb(36, 42, 52);
-const ROW_BORDER_HOVER: Color32 = Color32::from_rgb(72, 84, 100);
 
 /// Windows 기본 색 팔레트를 다크 테마 도넛 게이지에 맞게 정선한 24색 (6열 × 4행)
 const BASIC_PALETTE: [[u8; 3]; 24] = [
@@ -245,20 +242,7 @@ fn draw_device_list_step(
                 let row_width = (ui.available_width() - 20.0).max(180.0);
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(row_width, 46.0), Sense::click());
-
-                    let bg = if resp.hovered() { ROW_BG_HOVER } else { ROW_BG };
-                    let border = Stroke::new(
-                        1.0,
-                        if resp.hovered() {
-                            ROW_BORDER_HOVER
-                        } else {
-                            ROW_BORDER
-                        },
-                    );
-                    ui.painter()
-                        .rect(rect, 8.0, bg, border, egui::StrokeKind::Inside);
+                    let (rect, resp) = draw_list_row_rect(ui, row_width, 46.0, true);
 
                     let painter = ui.painter();
                     // 좌측 현재 적용 색상 원형 인디케이터

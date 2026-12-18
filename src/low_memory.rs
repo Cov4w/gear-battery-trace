@@ -29,6 +29,7 @@ pub const COLORS_ARG: &str = "--colors";
 const POPUP_QUIT_SIGNAL: &str = "QUIT";
 const POPUP_RELOAD_SIGNAL: &str = "RELOAD_CONFIG";
 const POPUP_SYNC_INTERVAL: Duration = Duration::from_secs(1);
+const POPUP_ACTION_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupStartMode {
@@ -46,37 +47,66 @@ enum DaemonEvent {
     Tray(TrayAction),
     BatteriesUpdated(Vec<DeviceBattery>),
     ReloadConfig,
-    PopupClosed { quit_app: bool },
+    PopupClosed { pid: u32, quit_app: bool },
 }
 
-struct LowMemoryDaemon {
-    config: AppConfig,
-    threshold: Arc<AtomicU8>,
-    tracked_system: Arc<Mutex<Vec<String>>>,
-    running: Arc<AtomicBool>,
-    state_path: PathBuf,
-    proxy: EventLoopProxy<DaemonEvent>,
-    tray: Option<AppTray>,
-    popup_child: Option<Child>,
-    latest_devices: Vec<DeviceBattery>,
+/// `--popup` 자식 프로세스 생명주기(단일 실행 보장·PID 매칭 회수·연타 디바운스) 관리
+struct PopupManager {
+    child: Option<Child>,
+    last_action: Option<Instant>,
 }
 
-impl LowMemoryDaemon {
-    fn kill_popup(&mut self) {
-        if let Some(mut child) = self.popup_child.take() {
+impl PopupManager {
+    fn new() -> Self {
+        Self {
+            child: None,
+            last_action: None,
+        }
+    }
+
+    fn is_debounced(&mut self) -> bool {
+        let now = Instant::now();
+        if let Some(prev) = self.last_action
+            && now.duration_since(prev) < POPUP_ACTION_DEBOUNCE
+        {
+            return true;
+        }
+        self.last_action = Some(now);
+        false
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
     }
 
-    fn spawn_popup(&mut self, mode: PopupStartMode) {
-        write_battery_state(&self.state_path, &self.latest_devices);
+    fn reap_if_matches(&mut self, pid: u32) {
+        if self.child.as_ref().is_some_and(|c| c.id() == pid)
+            && let Some(mut child) = self.child.take()
+        {
+            let _ = child.wait();
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        mode: PopupStartMode,
+        state_path: &PathBuf,
+        devices: &[DeviceBattery],
+        proxy: &EventLoopProxy<DaemonEvent>,
+    ) {
+        // 중첩 실행 방지를 위해 새 팝업 실행 전 기존 자식 프로세스를 항상 정리
+        self.kill();
+
+        write_battery_state(state_path, devices);
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
 
         let mut cmd = Command::new(exe);
-        cmd.arg(POPUP_ARG).arg(&self.state_path);
+        cmd.arg(POPUP_ARG).arg(state_path);
         match mode {
             PopupStartMode::Normal => {}
             PopupStartMode::Discovery => {
@@ -88,8 +118,9 @@ impl LowMemoryDaemon {
         }
 
         if let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() {
+            let pid = child.id();
             if let Some(stdout) = child.stdout.take() {
-                let proxy = self.proxy.clone();
+                let proxy = proxy.clone();
                 thread::spawn(move || {
                     let reader = BufReader::new(stdout);
                     let mut quit_app = false;
@@ -102,15 +133,23 @@ impl LowMemoryDaemon {
                             _ => {}
                         }
                     }
-                    let _ = proxy.send_event(DaemonEvent::PopupClosed { quit_app });
+                    let _ = proxy.send_event(DaemonEvent::PopupClosed { pid, quit_app });
                 });
             }
-            self.popup_child = Some(child);
+            self.child = Some(child);
         }
     }
 
-    fn toggle_popup(&mut self) {
-        if let Some(mut child) = self.popup_child.take()
+    fn toggle(
+        &mut self,
+        state_path: &PathBuf,
+        devices: &[DeviceBattery],
+        proxy: &EventLoopProxy<DaemonEvent>,
+    ) {
+        if self.is_debounced() {
+            return;
+        }
+        if let Some(mut child) = self.child.take()
             && matches!(child.try_wait(), Ok(None))
         {
             // 이미 떠 있으면 종료(숨기기)
@@ -118,13 +157,33 @@ impl LowMemoryDaemon {
             let _ = child.wait();
             return;
         }
-        self.spawn_popup(PopupStartMode::Normal);
+        self.spawn(PopupStartMode::Normal, state_path, devices, proxy);
     }
 
-    fn open_popup_mode(&mut self, mode: PopupStartMode) {
-        self.kill_popup();
-        self.spawn_popup(mode);
+    fn open_mode(
+        &mut self,
+        mode: PopupStartMode,
+        state_path: &PathBuf,
+        devices: &[DeviceBattery],
+        proxy: &EventLoopProxy<DaemonEvent>,
+    ) {
+        if self.is_debounced() {
+            return;
+        }
+        self.spawn(mode, state_path, devices, proxy);
     }
+}
+
+struct LowMemoryDaemon {
+    config: AppConfig,
+    threshold: Arc<AtomicU8>,
+    tracked_system: Arc<Mutex<Vec<String>>>,
+    running: Arc<AtomicBool>,
+    state_path: PathBuf,
+    proxy: EventLoopProxy<DaemonEvent>,
+    tray: Option<AppTray>,
+    popup: PopupManager,
+    latest_devices: Vec<DeviceBattery>,
 }
 
 impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
@@ -170,13 +229,24 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 }
             }
             DaemonEvent::Tray(TrayAction::ToggleWindow) => {
-                self.toggle_popup();
+                self.popup
+                    .toggle(&self.state_path, &self.latest_devices, &self.proxy);
             }
             DaemonEvent::Tray(TrayAction::OpenDiscovery) => {
-                self.open_popup_mode(PopupStartMode::Discovery);
+                self.popup.open_mode(
+                    PopupStartMode::Discovery,
+                    &self.state_path,
+                    &self.latest_devices,
+                    &self.proxy,
+                );
             }
             DaemonEvent::Tray(TrayAction::OpenColors) => {
-                self.open_popup_mode(PopupStartMode::Colors);
+                self.popup.open_mode(
+                    PopupStartMode::Colors,
+                    &self.state_path,
+                    &self.latest_devices,
+                    &self.proxy,
+                );
             }
             DaemonEvent::Tray(TrayAction::SetLowBatteryThreshold(pct)) => {
                 self.config.set_low_battery_threshold(pct);
@@ -190,7 +260,7 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 if let Some(ref tray) = self.tray {
                     tray.set_low_memory_checked(low_memory_mode);
                 }
-                self.kill_popup();
+                self.popup.kill();
                 self.running.store(false, Ordering::Relaxed);
                 crate::spawn_relaunch();
                 event_loop.exit();
@@ -203,15 +273,14 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 }
             }
             DaemonEvent::Tray(TrayAction::Quit) => {
-                self.kill_popup();
+                self.popup.kill();
                 self.running.store(false, Ordering::Relaxed);
                 event_loop.exit();
             }
-            DaemonEvent::PopupClosed { quit_app } => {
-                if let Some(mut child) = self.popup_child.take() {
-                    let _ = child.wait();
-                }
+            DaemonEvent::PopupClosed { pid, quit_app } => {
+                self.popup.reap_if_matches(pid);
                 if quit_app {
+                    self.popup.kill();
                     self.running.store(false, Ordering::Relaxed);
                     event_loop.exit();
                 }
@@ -266,7 +335,7 @@ pub fn run_daemon(config: AppConfig) {
         state_path,
         proxy,
         tray: None,
-        popup_child: None,
+        popup: PopupManager::new(),
         latest_devices: Vec::new(),
     };
 

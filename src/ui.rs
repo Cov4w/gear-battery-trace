@@ -15,8 +15,8 @@ pub const DISCOVERY_WINDOW_SIZE: egui::Vec2 = egui::vec2(360.0, 340.0);
 
 const CARD_BG: egui::Color32 = egui::Color32::from_rgb(13, 17, 23);
 const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(48, 54, 61);
-pub(crate) const ROW_BG: egui::Color32 = egui::Color32::from_rgb(20, 26, 35);
-pub(crate) const ROW_BG_HOVER: egui::Color32 = egui::Color32::from_rgb(28, 36, 48);
+const ROW_BG: egui::Color32 = egui::Color32::from_rgb(20, 26, 35);
+const ROW_BG_HOVER: egui::Color32 = egui::Color32::from_rgb(28, 36, 48);
 pub(crate) const BTN_BG: egui::Color32 = egui::Color32::from_rgb(38, 45, 56);
 const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(22, 27, 34);
 const DIALOG_BORDER: egui::Color32 = egui::Color32::from_rgb(56, 64, 74);
@@ -34,6 +34,39 @@ pub(crate) fn dark_button(label: &str, font_size: f32) -> egui::Button<'_> {
     )
     .fill(BTN_BG)
     .corner_radius(6.0)
+}
+
+/// 기기 탐색·색상 목록에서 공용으로 사용하는 둥근 다크 리스트 행 배경 렌더링
+pub(crate) fn draw_list_row_rect(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    clickable: bool,
+) -> (egui::Rect, egui::Response) {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, height),
+        if clickable {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let bg = if clickable && resp.hovered() {
+        ROW_BG_HOVER
+    } else {
+        ROW_BG
+    };
+    let border = egui::Stroke::new(
+        1.0,
+        if clickable && resp.hovered() {
+            egui::Color32::from_rgb(72, 84, 100)
+        } else {
+            egui::Color32::from_rgb(36, 42, 52)
+        },
+    );
+    ui.painter()
+        .rect(rect, 8.0, bg, border, egui::StrokeKind::Inside);
+    (rect, resp)
 }
 
 // Windows OpenGL(glow)에서는 투명 둥근 모서리 바깥쪽이 하얗게 비칠 수 있어 직각 불투명 카드 사용
@@ -203,6 +236,7 @@ pub fn card_native_options(
 
     let mut options = eframe::NativeOptions {
         viewport,
+        centered: true,
         ..Default::default()
     };
 
@@ -421,27 +455,7 @@ fn draw_discovery_panel(ui: &mut egui::Ui, discovery: &mut DiscoveryState) -> Wi
                 let row_width = (ui.available_width() - 16.0).max(180.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(row_width, 44.0),
-                        if clickable {
-                            egui::Sense::click()
-                        } else {
-                            egui::Sense::hover()
-                        },
-                    );
-
-                    let bg = if clickable && resp.hovered() {
-                        ROW_BG_HOVER
-                    } else {
-                        ROW_BG
-                    };
-                    let border = if clickable && resp.hovered() {
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 84, 100))
-                    } else {
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 42, 52))
-                    };
-                    ui.painter()
-                        .rect(rect, 8.0, bg, border, egui::StrokeKind::Inside);
+                    let (rect, resp) = draw_list_row_rect(ui, row_width, 44.0, clickable);
 
                     let painter = ui.painter();
                     let name_color = if matches!(dev.status, DiscoveryStatus::Unsupported) {

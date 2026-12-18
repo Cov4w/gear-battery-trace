@@ -12,10 +12,17 @@
   - **2단계 색상 변경 흐름**: 먼저 현재·이전 연결 이력이 있는 기기 목록(`known_device=...` 영구 저장)을 표시하고, 기기를 선택하면 24색 기본 팔레트 · GPU 정점 보간 `egui::Mesh` 2D Hue×Saturation 스펙트럼 · 세로 명도(Lightness) 바 · `R`/`G`/`B` 수치 입력 화면으로 전환 (`← Devices` / `ESC`로 단계별 뒤로가기)
   - `config.txt`에 `device_color=<기기명>\t#RRGGBB` 및 `known_device=<기기명>` 형식으로 영구 저장
 
+### 버그 수정 (팝업 중첩 실행·프리징 및 창 중앙 배치)
+- **저메모리 팝업 중첩 실행·데몬 프리징 수정** (`src/low_memory.rs`):
+  - `DaemonEvent::PopupClosed { pid, quit_app }`에 PID를 포함해 이전 팝업의 지연 EOF 이벤트가 새 팝업을 회수·블로킹하던 레이스 컨디션 해결
+  - 팝업 생명주기를 `PopupManager`로 분리하고 250ms 연타 디바운스 및 실행 전 기존 팝업 정리 보장
+- **GUI 창 화면 중앙 표시** (`src/ui.rs`):
+  - `card_native_options()`에 `centered: true` 적용해 macOS·Windows 모두에서 화면 정중앙에 표시
+
 ### 리팩터링
 - **카드 UI 상태 캡슐화 및 공용 스타일·헬퍼 통합** (`src/ui.rs`, `src/color_picker.rs`, `src/resident.rs`, `src/low_memory.rs`, `src/config.rs`):
   - `ResidentApp`·`PopupApp`의 중복 UI 상태 필드와 전환·`ESC`·창 크기 동기화를 `CardViewState`로 캡슐화
-  - `ui.rs`·`color_picker.rs`의 공용 테마 상수·`dark_button()`·`handle_window_drag()`·`resolve_device_color()`·`show_and_focus_window()` 통합
+  - `ui.rs`·`color_picker.rs`의 공용 테마 상수·`dark_button()`·`draw_list_row_rect()`·`handle_window_drag()`·`resolve_device_color()`·`show_and_focus_window()` 통합
   - `config.rs`의 중복 기기 리스트 삽입을 `push_unique()` 헬퍼로 정리
 
 ### 테스트
