@@ -1,13 +1,32 @@
-#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 #[cfg(any(target_os = "windows", test))]
 const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(any(target_os = "windows", test))]
 const RUN_VALUE_NAME: &str = "GearBatteryTrace";
 
+#[cfg(any(target_os = "macos", test))]
+const MACOS_LAUNCH_AGENT_LABEL: &str = "com.cov4.gear-battery-trace";
+
+/// 현재 OS의 자동 실행 메뉴 라벨 (미지원 OS는 None)
+pub fn menu_label() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        Some("Windows 시작 시 자동 실행")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some("로그인 시 자동 실행")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        None
+    }
+}
+
 /// 현재 실행 환경에서 자동 실행 설정이 활성화되어 있는지 조회
-/// (Windows: HKCU\...\Run 레지스트리 조회, 그 외 OS: false)
 pub fn is_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -16,13 +35,17 @@ pub fn is_enabled() -> bool {
             .output()
             .is_ok_and(|out| out.status.success())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_plist_path().is_some_and(|p| p.is_file())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         false
     }
 }
 
-/// Windows 시작 시 자동 실행 등록/해제 후 실제 반영된 상태를 반환
+/// OS 시작(로그인) 시 자동 실행 등록/해제 후 실제 반영된 상태를 반환
 pub fn set_enabled(enable: bool) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -54,11 +77,82 @@ pub fn set_enabled(enable: bool) -> bool {
 
         if ok { enable } else { is_enabled() }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let Some(plist_path) = macos_plist_path() else {
+            return false;
+        };
+
+        let ok = if enable {
+            let Ok(exe) = std::env::current_exe() else {
+                return false;
+            };
+            if let Some(parent) = plist_path.parent()
+                && std::fs::create_dir_all(parent).is_err()
+            {
+                return is_enabled();
+            }
+            let content = build_macos_launch_agent_plist(&exe);
+            std::fs::write(&plist_path, content).is_ok()
+        } else {
+            match std::fs::remove_file(&plist_path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            }
+        };
+
+        if ok { enable } else { is_enabled() }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = enable;
         false
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_plist_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        PathBuf::from(home)
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")),
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_launch_agent_plist(exe_path: &Path) -> String {
+    let escaped = escape_xml(&exe_path.display().to_string());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{MACOS_LAUNCH_AGENT_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{escaped}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -79,5 +173,17 @@ mod tests {
         );
         assert_eq!(RUN_VALUE_NAME, "GearBatteryTrace");
         assert!(RUN_REG_KEY.ends_with(r"\Run"));
+    }
+
+    #[test]
+    fn builds_valid_macos_launch_agent_plist_with_xml_escaping() {
+        let path = Path::new("/Applications/Gear & Battery.app/Contents/MacOS/gear-battery-trace");
+        let plist = build_macos_launch_agent_plist(path);
+        assert!(plist.contains("<string>com.cov4.gear-battery-trace</string>"));
+        assert!(plist.contains(
+            "<string>/Applications/Gear &amp; Battery.app/Contents/MacOS/gear-battery-trace</string>"
+        ));
+        assert!(plist.contains("<key>RunAtLoad</key>\n    <true/>"));
+        assert!(plist.contains("<key>KeepAlive</key>\n    <false/>"));
     }
 }

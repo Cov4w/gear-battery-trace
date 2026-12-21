@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-21
+
+### 기능 확장 (중복 실행 방지 & macOS 로그인 시 자동 실행)
+- **단일 인스턴스 락 (중복 실행 방지)** (`src/instance_lock.rs`, `src/main.rs`):
+  - 외부 의존성 추가 없이 OS 네이티브 FFI(`macOS`/`Linux`: `<temp_dir>/gear-battery-trace.lock`에 대한 `flock(LOCK_EX | LOCK_NB)`, `Windows`: `CreateMutexW("Local\\gear-battery-trace-single-instance")`)로 중복 실행 시 트레이 아이콘 중첩 및 HID 패킷 충돌 방지
+  - `--popup` 서브프로세스는 락을 우회하고, 모드 전환 재실행(`--relaunch`) 시 기존 인스턴스가 락을 해제할 때까지 최대 2초(50ms 간격) 대기 후 자연스럽게 인계
+- **macOS 로그인 시 자동 실행 (`LaunchAgent`)** (`src/autostart.rs`, `src/tray.rs`):
+  - `~/Library/LaunchAgents/com.cov4.gear-battery-trace.plist` 생성/삭제(`RunAtLoad = true`, `KeepAlive = false`, XML 경로 이스케이프) 구현
+  - 트레이 `설정` 서브메뉴의 자동 실행 토글을 `autostart::menu_label()`로 통합해 macOS(`로그인 시 자동 실행`)와 Windows(`Windows 시작 시 자동 실행`) 모두 지원
+
+### 테스트
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 30 passed / 0 failed (`flock_blocks_second_instance_and_releases_on_drop`, `builds_valid_macos_launch_agent_plist_with_xml_escaping` 추가)
+
+---
+
 ## 2026-12-18
 
 ### 기능 확장 (기기별 도넛 게이지 커스텀 색상 변경)

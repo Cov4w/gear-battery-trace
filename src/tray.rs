@@ -66,21 +66,18 @@ impl AppTray {
         );
         let _ = settings_menu.append(&low_memory_item);
 
-        // Windows 시작 시 자동 실행 체크 항목 (Windows 전용)
-        #[cfg(target_os = "windows")]
-        let autostart_item = {
+        // OS 시작(로그인) 시 자동 실행 체크 항목 (Windows / macOS 지원)
+        let autostart_item = crate::autostart::menu_label().map(|label| {
             let item = CheckMenuItem::with_id(
                 MENU_AUTOSTART_ID,
-                "Windows 시작 시 자동 실행",
+                label,
                 true,
                 crate::autostart::is_enabled(),
                 None,
             );
             let _ = settings_menu.append(&item);
-            Some(item)
-        };
-        #[cfg(not(target_os = "windows"))]
-        let autostart_item: Option<CheckMenuItem> = None;
+            item
+        });
 
         // 저전력 OS 알림 기준 서브메뉴
         let threshold_menu = Submenu::new("저전력 알림 기준", true);
