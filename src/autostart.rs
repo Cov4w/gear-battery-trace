@@ -47,68 +47,61 @@ pub fn is_enabled() -> bool {
 
 /// OS 시작(로그인) 시 자동 실행 등록/해제 후 실제 반영된 상태를 반환
 pub fn set_enabled(enable: bool) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let ok = if enable {
-            let Ok(exe) = std::env::current_exe() else {
-                return false;
-            };
-            let quoted = format_registry_command(&exe);
-            crate::device::hidden_command("reg")
-                .args([
-                    "add",
-                    RUN_REG_KEY,
-                    "/v",
-                    RUN_VALUE_NAME,
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &quoted,
-                    "/f",
-                ])
-                .output()
-                .is_ok_and(|out| out.status.success())
-        } else {
-            crate::device::hidden_command("reg")
-                .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
-                .output()
-                .is_ok_and(|out| out.status.success())
-        };
-
-        if ok { enable } else { is_enabled() }
+    if apply_enabled(enable) {
+        enable
+    } else {
+        is_enabled()
     }
-    #[cfg(target_os = "macos")]
-    {
-        let Some(plist_path) = macos_plist_path() else {
+}
+
+#[cfg(target_os = "windows")]
+fn apply_enabled(enable: bool) -> bool {
+    if enable {
+        let Ok(exe) = std::env::current_exe() else {
             return false;
         };
+        let quoted = format_registry_command(&exe);
+        crate::device::hidden_command("reg")
+            .args([
+                "add",
+                RUN_REG_KEY,
+                "/v",
+                RUN_VALUE_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &quoted,
+                "/f",
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    } else {
+        crate::device::hidden_command("reg")
+            .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+}
 
-        let ok = if enable {
-            let Ok(exe) = std::env::current_exe() else {
-                return false;
-            };
-            if let Some(parent) = plist_path.parent()
-                && std::fs::create_dir_all(parent).is_err()
-            {
-                return is_enabled();
-            }
-            let content = build_macos_launch_agent_plist(&exe);
-            std::fs::write(&plist_path, content).is_ok()
-        } else {
-            match std::fs::remove_file(&plist_path) {
-                Ok(()) => true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Err(_) => false,
-            }
+#[cfg(target_os = "macos")]
+fn apply_enabled(enable: bool) -> bool {
+    let Some(plist_path) = macos_plist_path() else {
+        return false;
+    };
+
+    if enable {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
         };
+        write_macos_plist(&plist_path, &exe)
+    } else {
+        remove_macos_plist(&plist_path)
+    }
+}
 
-        if ok { enable } else { is_enabled() }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = enable;
-        false
-    }
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn apply_enabled(_enable: bool) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -120,6 +113,25 @@ fn macos_plist_path() -> Option<PathBuf> {
             .join("LaunchAgents")
             .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")),
     )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn write_macos_plist(plist_path: &Path, exe_path: &Path) -> bool {
+    if let Some(parent) = plist_path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    std::fs::write(plist_path, build_macos_launch_agent_plist(exe_path)).is_ok()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn remove_macos_plist(plist_path: &Path) -> bool {
+    match std::fs::remove_file(plist_path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -185,5 +197,25 @@ mod tests {
         ));
         assert!(plist.contains("<key>RunAtLoad</key>\n    <true/>"));
         assert!(plist.contains("<key>KeepAlive</key>\n    <false/>"));
+    }
+
+    #[test]
+    fn writes_and_idempotently_removes_macos_plist() {
+        let dir = std::env::temp_dir().join(format!(
+            "gear-battery-trace-autostart-test-{}",
+            std::process::id()
+        ));
+        let plist_path = dir.join("LaunchAgents").join("test.plist");
+        let exe = Path::new("/Applications/Gear Battery Trace.app/Contents/MacOS/gear-battery-trace");
+
+        assert!(write_macos_plist(&plist_path, exe));
+        assert!(plist_path.is_file());
+
+        assert!(remove_macos_plist(&plist_path));
+        assert!(!plist_path.exists());
+        // 이미 삭제된 상태에서도 멱등하게 true 반환
+        assert!(remove_macos_plist(&plist_path));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

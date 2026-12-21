@@ -17,20 +17,34 @@ impl InstanceGuard {
     /// 단일 인스턴스 락 획득 시도
     /// - `wait_for_relaunch == true`: 모드 전환 재시작 시 기존 프로세스 종료까지 최대 2초 대기
     pub fn acquire(wait_for_relaunch: bool) -> Option<Self> {
-        if !wait_for_relaunch {
-            return try_acquire_once();
-        }
+        acquire_with_retry(
+            wait_for_relaunch,
+            RELAUNCH_WAIT_TIMEOUT,
+            RELAUNCH_RETRY_INTERVAL,
+            try_acquire_once,
+        )
+    }
+}
 
-        let deadline = Instant::now() + RELAUNCH_WAIT_TIMEOUT;
-        loop {
-            if let Some(guard) = try_acquire_once() {
-                return Some(guard);
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            thread::sleep(RELAUNCH_RETRY_INTERVAL);
+fn acquire_with_retry<T>(
+    wait_for_relaunch: bool,
+    timeout: Duration,
+    interval: Duration,
+    mut try_once: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    if !wait_for_relaunch {
+        return try_once();
+    }
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(guard) = try_once() {
+            return Some(guard);
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(interval);
     }
 }
 
@@ -69,34 +83,37 @@ fn try_acquire_flock(path: &std::path::Path) -> Option<InstanceGuard> {
 }
 
 #[cfg(target_os = "windows")]
-fn try_acquire_once() -> Option<InstanceGuard> {
+mod win_ffi {
     use std::ffi::c_void;
 
-    const ERROR_ALREADY_EXISTS: u32 = 183;
+    pub const ERROR_ALREADY_EXISTS: u32 = 183;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn CreateMutexW(
+        pub fn CreateMutexW(
             lp_mutex_attributes: *const c_void,
             b_initial_owner: i32,
             lp_name: *const u16,
         ) -> *mut c_void;
-        fn GetLastError() -> u32;
-        fn CloseHandle(h_object: *mut c_void) -> i32;
+        pub fn GetLastError() -> u32;
+        pub fn CloseHandle(h_object: *mut c_void) -> i32;
     }
+}
 
+#[cfg(target_os = "windows")]
+fn try_acquire_once() -> Option<InstanceGuard> {
     let name: Vec<u16> = "Local\\gear-battery-trace-single-instance\0"
         .encode_utf16()
         .collect();
 
-    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let handle = unsafe { win_ffi::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if handle.is_null() {
         return None;
     }
 
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    if unsafe { win_ffi::GetLastError() } == win_ffi::ERROR_ALREADY_EXISTS {
         unsafe {
-            CloseHandle(handle);
+            win_ffi::CloseHandle(handle);
         }
         return None;
     }
@@ -107,28 +124,55 @@ fn try_acquire_once() -> Option<InstanceGuard> {
 #[cfg(target_os = "windows")]
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
-        use std::ffi::c_void;
-
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn CloseHandle(h_object: *mut c_void) -> i32;
-        }
-
         if !self.handle.is_null() {
             unsafe {
-                CloseHandle(self.handle);
+                win_ffi::CloseHandle(self.handle);
             }
         }
     }
 }
 
+#[cfg(not(any(unix, target_os = "windows")))]
+fn try_acquire_once() -> Option<InstanceGuard> {
+    Some(InstanceGuard {})
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn acquire_with_retry_waits_only_when_relaunch_enabled() {
+        let mut immediate_calls = 0;
+        let res = acquire_with_retry(
+            false,
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            || {
+                immediate_calls += 1;
+                Option::<()>::None
+            },
+        );
+        assert!(res.is_none());
+        assert_eq!(immediate_calls, 1);
+
+        let mut relaunch_calls = 0;
+        let acquired = acquire_with_retry(
+            true,
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || {
+                relaunch_calls += 1;
+                (relaunch_calls >= 3).then_some(42)
+            },
+        );
+        assert_eq!(acquired, Some(42));
+        assert_eq!(relaunch_calls, 3);
+    }
+
     #[cfg(unix)]
     #[test]
     fn flock_blocks_second_instance_and_releases_on_drop() {
-        use super::try_acquire_flock;
-
         let path = std::env::temp_dir().join(format!(
             "gear-battery-trace-test-{}.lock",
             std::process::id()

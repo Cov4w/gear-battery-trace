@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -93,7 +93,7 @@ impl PopupManager {
     fn spawn(
         &mut self,
         mode: PopupStartMode,
-        state_path: &PathBuf,
+        state_path: &Path,
         devices: &[DeviceBattery],
         proxy: &EventLoopProxy<DaemonEvent>,
     ) {
@@ -142,7 +142,7 @@ impl PopupManager {
 
     fn toggle(
         &mut self,
-        state_path: &PathBuf,
+        state_path: &Path,
         devices: &[DeviceBattery],
         proxy: &EventLoopProxy<DaemonEvent>,
     ) {
@@ -163,7 +163,7 @@ impl PopupManager {
     fn open_mode(
         &mut self,
         mode: PopupStartMode,
-        state_path: &PathBuf,
+        state_path: &Path,
         devices: &[DeviceBattery],
         proxy: &EventLoopProxy<DaemonEvent>,
     ) {

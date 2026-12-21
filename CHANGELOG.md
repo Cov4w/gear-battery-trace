@@ -14,9 +14,15 @@
   - `~/Library/LaunchAgents/com.cov4.gear-battery-trace.plist` 생성/삭제(`RunAtLoad = true`, `KeepAlive = false`, XML 경로 이스케이프) 구현
   - 트레이 `설정` 서브메뉴의 자동 실행 토글을 `autostart::menu_label()`로 통합해 macOS(`로그인 시 자동 실행`)와 Windows(`Windows 시작 시 자동 실행`) 모두 지원
 
+### 리팩터링
+- **단일 인스턴스 락·자동 실행·CLI 분기 구조화** (`src/instance_lock.rs`, `src/autostart.rs`, `src/main.rs`, `src/low_memory.rs`):
+  - `instance_lock.rs`의 Windows `kernel32` FFI 중복 선언을 `win_ffi` 모듈로 통합하고 `--relaunch` 재시도 루프를 순수 헬퍼(`acquire_with_retry`)로 분리
+  - `autostart.rs`의 `set_enabled()` OS별 분기를 `apply_enabled()`로 정리하고 macOS plist 쓰기/삭제 헬퍼(`write_macos_plist`, `remove_macos_plist`) 추출
+  - `main.rs`의 CLI 인자 처리를 `LaunchCommand` + `parse_launch_command()`로 구조화하고 `low_memory.rs`의 `&PathBuf` 인자를 `&Path`로 정리
+
 ### 테스트
 - `cargo clippy --all-targets`: 경고 0개
-- `cargo test`: 30 passed / 0 failed (`flock_blocks_second_instance_and_releases_on_drop`, `builds_valid_macos_launch_agent_plist_with_xml_escaping` 추가)
+- `cargo test`: 33 passed / 0 failed (`flock_blocks_second_instance_and_releases_on_drop`, `acquire_with_retry_waits_only_when_relaunch_enabled`, `builds_valid_macos_launch_agent_plist_with_xml_escaping`, `writes_and_idempotently_removes_macos_plist`, `parses_launch_commands` 추가)
 
 ---
 
