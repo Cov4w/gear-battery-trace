@@ -53,27 +53,19 @@ impl LowBatteryNotifier {
         is_charging: bool,
     ) {
         if self.should_notify(device_id, percentage, is_charging) {
-            let result = Notification::new()
-                .summary("배터리 부족 알림")
-                .body(&format!("{device_name} 배터리가 {percentage}% 남았습니다."))
-                .show();
-
-            if let Err(e) = result {
-                eprintln!("OS 알림 발송 실패: {e}");
-            }
+            send_notification(
+                "배터리 부족 알림",
+                &format!("{device_name} 배터리가 {percentage}% 남았습니다."),
+            );
         }
 
         if self.should_notify_full(device_id, percentage, is_charging) {
-            let result = Notification::new()
-                .summary("배터리 완충 알림")
-                .body(&format!(
+            send_notification(
+                "배터리 완충 알림",
+                &format!(
                     "{device_name} 배터리가 100% 완충되었습니다. 충전 케이블을 분리하셔도 됩니다."
-                ))
-                .show();
-
-            if let Err(e) = result {
-                eprintln!("완충 OS 알림 발송 실패: {e}");
-            }
+                ),
+            );
         }
     }
 
@@ -113,6 +105,12 @@ impl LowBatteryNotifier {
         } else {
             false
         }
+    }
+}
+
+fn send_notification(summary: &str, body: &str) {
+    if let Err(e) = Notification::new().summary(summary).body(body).show() {
+        eprintln!("OS 알림 발송 실패({summary}): {e}");
     }
 }
 

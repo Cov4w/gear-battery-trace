@@ -22,8 +22,8 @@ use crate::poller::{PollerConfig, spawn_hid_poller};
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    CardViewState, DISCOVERY_WINDOW_SIZE, MANAGE_WINDOW_SIZE, WindowAction, card_clear_color,
-    card_native_options, compute_window_size,
+    CardRenderContext, CardViewState, DISCOVERY_WINDOW_SIZE, MANAGE_WINDOW_SIZE, WindowAction,
+    card_clear_color, card_native_options, compute_window_size,
 };
 
 pub const POPUP_ARG: &str = "--popup";
@@ -447,14 +447,15 @@ impl eframe::App for PopupApp {
         self.view.sync_window_size(ui.ctx(), visible_count);
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
 
-        match self.view.render(
-            ui,
-            &self.devices,
-            &self.config.known_devices,
-            &self.config.device_colors,
-            &self.config.device_aliases,
-            &self.config.hidden_devices,
-        ) {
+        let render_ctx = CardRenderContext {
+            devices: &self.devices,
+            known_devices: &self.config.known_devices,
+            device_colors: &self.config.device_colors,
+            device_aliases: &self.config.device_aliases,
+            hidden_devices: &self.config.hidden_devices,
+        };
+
+        match self.view.render(ui, &render_ctx) {
             WindowAction::MinimizeToTray => {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }

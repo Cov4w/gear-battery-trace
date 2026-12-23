@@ -101,6 +101,41 @@ pub struct DiscoveryState {
     pub pending_confirm: Option<ConfirmDeviceAction>,
 }
 
+/// 카드/서브패널 렌더링에 필요한 읽기 전용 컨텍스트
+pub struct CardRenderContext<'a> {
+    pub devices: &'a [DeviceBattery],
+    pub known_devices: &'a [String],
+    pub device_colors: &'a HashMap<String, [u8; 3]>,
+    pub device_aliases: &'a HashMap<String, String>,
+    pub hidden_devices: &'a [String],
+}
+
+/// 연결된 기기 + 이전에 연결했던 기기 + 추가 목록을 중복 없이 정렬·수집하는 공용 헬퍼
+pub(crate) fn collect_device_names<'a>(
+    devices: &[DeviceBattery],
+    known_devices: &[String],
+    extra: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push_if_new = |s: &str| {
+        if !s.is_empty() && !names.iter().any(|n| n == s) {
+            names.push(s.to_string());
+        }
+    };
+    for d in devices {
+        push_if_new(d.name.as_ref());
+    }
+    for name in known_devices {
+        push_if_new(name);
+    }
+    let mut sorted_extra: Vec<&str> = extra.into_iter().collect();
+    sorted_extra.sort_unstable();
+    for name in sorted_extra {
+        push_if_new(name);
+    }
+    names
+}
+
 #[derive(Debug, Default)]
 pub struct ManageState {
     pub open: bool,
@@ -206,27 +241,136 @@ impl CardViewState {
         }
     }
 
-    pub fn render(
-        &mut self,
-        ui: &mut egui::Ui,
-        devices: &[DeviceBattery],
-        known_devices: &[String],
-        device_colors: &HashMap<String, [u8; 3]>,
-        device_aliases: &HashMap<String, String>,
-        hidden_devices: &[String],
-    ) -> WindowAction {
-        render_battery_card(
-            ui,
-            devices,
-            known_devices,
-            device_colors,
-            device_aliases,
-            hidden_devices,
-            &mut self.confirm_quit,
-            &mut self.discovery,
-            &mut self.color_editor,
-            &mut self.manage,
-        )
+    pub fn render(&mut self, ui: &mut egui::Ui, ctx: &CardRenderContext<'_>) -> WindowAction {
+        let mut action = WindowAction::None;
+
+        let panel_frame = egui::Frame::central_panel(ui.style())
+            .fill(CARD_BG)
+            .corner_radius(CARD_CORNER_RADIUS)
+            .stroke(egui::Stroke::new(1.0, CARD_BORDER));
+
+        egui::CentralPanel::default()
+            .frame(panel_frame)
+            .show(ui, |ui| {
+                let card_rect = ui.max_rect();
+
+                if self.confirm_quit {
+                    action = draw_quit_confirm_overlay(ui, card_rect, &mut self.confirm_quit);
+                    return;
+                }
+
+                if self.discovery.open
+                    && let Some(pending) = self.discovery.pending_confirm.clone()
+                {
+                    action =
+                        draw_device_confirm_overlay(ui, card_rect, pending, &mut self.discovery);
+                    return;
+                }
+
+                let top_hover_zone =
+                    egui::Rect::from_min_size(card_rect.min, egui::vec2(card_rect.width(), 36.0));
+                let show_controls = ui.input(|i| {
+                    i.pointer
+                        .hover_pos()
+                        .is_some_and(|p| top_hover_zone.contains(p))
+                });
+
+                let mut over_control = false;
+                if show_controls {
+                    let (btn_action, hovered) = draw_top_window_controls(ui, card_rect);
+                    match btn_action {
+                        WindowAction::QuitApp => self.confirm_quit = true,
+                        other => action = other,
+                    }
+                    over_control = hovered;
+                }
+
+                if self.manage.open {
+                    let manage_action = draw_manage_panel(ui, ctx, &mut self.manage);
+                    if manage_action != WindowAction::None {
+                        action = manage_action;
+                    }
+
+                    handle_window_drag(ui, top_hover_zone, over_control);
+                    return;
+                }
+
+                if self.color_editor.open {
+                    match draw_color_editor_panel(
+                        ui,
+                        ctx.devices,
+                        ctx.known_devices,
+                        ctx.device_colors,
+                        &mut self.color_editor,
+                    ) {
+                        ColorPickerAction::Apply { device_name, rgb } => {
+                            action = WindowAction::SetDeviceColor {
+                                name: device_name,
+                                rgb,
+                            };
+                        }
+                        ColorPickerAction::Reset { device_name } => {
+                            action = WindowAction::ClearDeviceColor(device_name);
+                        }
+                        ColorPickerAction::None => {}
+                    }
+
+                    handle_window_drag(ui, top_hover_zone, over_control);
+                    return;
+                }
+
+                if self.discovery.open {
+                    let disc_action = draw_discovery_panel(ui, &mut self.discovery);
+                    if disc_action != WindowAction::None {
+                        action = disc_action;
+                    }
+
+                    handle_window_drag(ui, top_hover_zone, over_control);
+                    return;
+                }
+
+                let visible_devices = filter_visible_devices(ctx.devices, ctx.hidden_devices);
+                if ctx.devices.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.add(
+                            egui::Label::new("Searching for wireless devices...").selectable(false),
+                        );
+                    });
+                } else if visible_devices.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.add(
+                            egui::Label::new("All connected devices are hidden.").selectable(false),
+                        );
+                    });
+                } else {
+                    ui.add_space(TOP_CONTROLS_OFFSET);
+                    ui.vertical_centered(|ui| {
+                        for row in visible_devices.chunks(MAX_COLUMNS) {
+                            ui.horizontal(|ui| {
+                                for dev in row {
+                                    let custom_color =
+                                        ctx.device_colors.get(dev.name.as_ref()).copied();
+                                    let display_name =
+                                        display_name_for(&dev.name, ctx.device_aliases);
+                                    gauge::draw_donut_gauge(
+                                        ui,
+                                        display_name,
+                                        dev.percentage,
+                                        dev.is_charging,
+                                        custom_color,
+                                        dev.estimated_remaining_mins,
+                                    );
+                                }
+                            });
+                        }
+                    });
+                }
+
+                // 컨트롤 버튼 위가 아닐 때만 카드 어디든 드래그해서 창 이동
+                handle_window_drag(ui, card_rect, over_control);
+            });
+
+        action
     }
 }
 
@@ -285,156 +429,6 @@ pub fn card_native_options(
     }
 
     options
-}
-
-/// 공통 도넛 게이지 카드, 추가 기기 탐색 & 색상 변경 UI 렌더링 (상주 모드 & --popup 모드 공용)
-/// - 상단에 마우스를 올리면 OS 스타일에 맞는 종료(×) / 최소화(−) 버튼 표시
-/// - 종료 버튼 클릭 시 확인 오버레이를 한 번 거쳐 최종 종료
-#[allow(clippy::too_many_arguments)]
-fn render_battery_card(
-    ui: &mut egui::Ui,
-    devices: &[DeviceBattery],
-    known_devices: &[String],
-    device_colors: &HashMap<String, [u8; 3]>,
-    device_aliases: &HashMap<String, String>,
-    hidden_devices: &[String],
-    confirm_quit: &mut bool,
-    discovery: &mut DiscoveryState,
-    color_editor: &mut ColorEditorState,
-    manage: &mut ManageState,
-) -> WindowAction {
-    let mut action = WindowAction::None;
-
-    let panel_frame = egui::Frame::central_panel(ui.style())
-        .fill(CARD_BG)
-        .corner_radius(CARD_CORNER_RADIUS)
-        .stroke(egui::Stroke::new(1.0, CARD_BORDER));
-
-    egui::CentralPanel::default()
-        .frame(panel_frame)
-        .show(ui, |ui| {
-            let card_rect = ui.max_rect();
-
-            if *confirm_quit {
-                action = draw_quit_confirm_overlay(ui, card_rect, confirm_quit);
-                return;
-            }
-
-            if discovery.open
-                && let Some(pending) = discovery.pending_confirm.clone()
-            {
-                action = draw_device_confirm_overlay(ui, card_rect, pending, discovery);
-                return;
-            }
-
-            let top_hover_zone =
-                egui::Rect::from_min_size(card_rect.min, egui::vec2(card_rect.width(), 36.0));
-            let show_controls = ui.input(|i| {
-                i.pointer
-                    .hover_pos()
-                    .is_some_and(|p| top_hover_zone.contains(p))
-            });
-
-            let mut over_control = false;
-            if show_controls {
-                let (btn_action, hovered) = draw_top_window_controls(ui, card_rect);
-                match btn_action {
-                    WindowAction::QuitApp => *confirm_quit = true,
-                    other => action = other,
-                }
-                over_control = hovered;
-            }
-
-            if manage.open {
-                let manage_action = draw_manage_panel(
-                    ui,
-                    devices,
-                    known_devices,
-                    device_aliases,
-                    hidden_devices,
-                    manage,
-                );
-                if manage_action != WindowAction::None {
-                    action = manage_action;
-                }
-
-                handle_window_drag(ui, top_hover_zone, over_control);
-                return;
-            }
-
-            if color_editor.open {
-                match draw_color_editor_panel(
-                    ui,
-                    devices,
-                    known_devices,
-                    device_colors,
-                    color_editor,
-                ) {
-                    ColorPickerAction::Apply { device_name, rgb } => {
-                        action = WindowAction::SetDeviceColor {
-                            name: device_name,
-                            rgb,
-                        };
-                    }
-                    ColorPickerAction::Reset { device_name } => {
-                        action = WindowAction::ClearDeviceColor(device_name);
-                    }
-                    ColorPickerAction::None => {}
-                }
-
-                handle_window_drag(ui, top_hover_zone, over_control);
-                return;
-            }
-
-            if discovery.open {
-                let disc_action = draw_discovery_panel(ui, discovery);
-                if disc_action != WindowAction::None {
-                    action = disc_action;
-                }
-
-                handle_window_drag(ui, top_hover_zone, over_control);
-                return;
-            }
-
-            let visible_devices = filter_visible_devices(devices, hidden_devices);
-            if devices.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.add(egui::Label::new("Searching for wireless devices...").selectable(false));
-                });
-            } else if visible_devices.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.add(
-                        egui::Label::new("All connected devices are hidden.")
-                            .selectable(false),
-                    );
-                });
-            } else {
-                ui.add_space(TOP_CONTROLS_OFFSET);
-                ui.vertical_centered(|ui| {
-                    for row in visible_devices.chunks(MAX_COLUMNS) {
-                        ui.horizontal(|ui| {
-                            for dev in row {
-                                let custom_color = device_colors.get(dev.name.as_ref()).copied();
-                                let display_name = display_name_for(&dev.name, device_aliases);
-                                gauge::draw_donut_gauge(
-                                    ui,
-                                    display_name,
-                                    dev.percentage,
-                                    dev.is_charging,
-                                    custom_color,
-                                    dev.estimated_remaining_mins,
-                                );
-                            }
-                        });
-                    }
-                });
-            }
-
-            // 컨트롤 버튼 위가 아닐 때만 카드 어디든 드래그해서 창 이동
-            handle_window_drag(ui, card_rect, over_control);
-        });
-
-    action
 }
 
 fn handle_window_drag(ui: &mut egui::Ui, drag_rect: egui::Rect, over_control: bool) {
@@ -576,10 +570,7 @@ fn draw_discovery_panel(ui: &mut egui::Ui, discovery: &mut DiscoveryState) -> Wi
 /// 기기 별명 변경 및 카드/트레이 숨김 관리 화면
 fn draw_manage_panel(
     ui: &mut egui::Ui,
-    devices: &[DeviceBattery],
-    known_devices: &[String],
-    device_aliases: &HashMap<String, String>,
-    hidden_devices: &[String],
+    ctx: &CardRenderContext<'_>,
     manage: &mut ManageState,
 ) -> WindowAction {
     if let Some(target_name) = manage.editing_device.clone() {
@@ -587,27 +578,14 @@ fn draw_manage_panel(
     }
 
     let mut action = WindowAction::None;
-    let mut names: Vec<String> = Vec::new();
-    for dev in devices {
-        if !names.iter().any(|n| n == dev.name.as_ref()) {
-            names.push(dev.name.to_string());
-        }
-    }
-    for name in known_devices {
-        if !names.iter().any(|n| n == name) {
-            names.push(name.clone());
-        }
-    }
-    for name in device_aliases.keys() {
-        if !names.iter().any(|n| n == name) {
-            names.push(name.clone());
-        }
-    }
-    for name in hidden_devices {
-        if !names.iter().any(|n| n == name) {
-            names.push(name.clone());
-        }
-    }
+    let names = collect_device_names(
+        ctx.devices,
+        ctx.known_devices,
+        ctx.device_aliases
+            .keys()
+            .chain(ctx.hidden_devices.iter())
+            .map(String::as_str),
+    );
 
     ui.add_space(24.0);
     ui.horizontal(|ui| {
@@ -653,8 +631,8 @@ fn draw_manage_panel(
             }
 
             for raw_name in &names {
-                let alias = device_aliases.get(raw_name).map(String::as_str);
-                let is_hidden = hidden_devices.iter().any(|h| h == raw_name);
+                let alias = ctx.device_aliases.get(raw_name).map(String::as_str);
+                let is_hidden = ctx.hidden_devices.iter().any(|h| h == raw_name);
                 let row_width = (ui.available_width() - 16.0).max(200.0);
 
                 ui.horizontal(|ui| {

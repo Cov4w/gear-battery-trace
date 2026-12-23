@@ -251,24 +251,10 @@ impl AppConfig {
             "low_memory_mode={}\nlow_battery_threshold={}\nnotify_full_charge={}\n",
             self.low_memory_mode, self.low_battery_threshold, self.notify_full_charge
         );
-        for dev in &self.tracked_system_devices {
-            let clean = sanitize_field(dev);
-            if !clean.trim().is_empty() {
-                let _ = writeln!(out, "tracked_device={}", clean.trim());
-            }
-        }
-        for dev in &self.known_devices {
-            let clean = sanitize_field(dev);
-            if !clean.trim().is_empty() {
-                let _ = writeln!(out, "known_device={}", clean.trim());
-            }
-        }
-        for dev in &self.hidden_devices {
-            let clean = sanitize_field(dev);
-            if !clean.trim().is_empty() {
-                let _ = writeln!(out, "hidden_device={}", clean.trim());
-            }
-        }
+        write_clean_list(&mut out, "tracked_device", &self.tracked_system_devices);
+        write_clean_list(&mut out, "known_device", &self.known_devices);
+        write_clean_list(&mut out, "hidden_device", &self.hidden_devices);
+
         let mut color_entries: Vec<(&String, &[u8; 3])> = self.device_colors.iter().collect();
         color_entries.sort_by(|a, b| a.0.cmp(b.0));
         for (name, [r, g, b]) in color_entries {
@@ -358,6 +344,16 @@ fn parse_battery_state(content: &str) -> Vec<DeviceBattery> {
         });
     }
     out
+}
+
+fn write_clean_list(out: &mut String, key: &str, items: &[String]) {
+    for item in items {
+        let clean = sanitize_field(item);
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() {
+            let _ = writeln!(out, "{key}={trimmed}");
+        }
+    }
 }
 
 fn push_unique(list: &mut Vec<String>, value: &str) -> bool {

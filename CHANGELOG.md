@@ -18,6 +18,13 @@
 - **예상 남은 사용 시간(`~12h left`)** (`src/device.rs`, `src/poller.rs`, `src/gauge.rs`, `src/config.rs`):
   - `DischargeEstimator`로 기기별 방전 속도(최소 2% 감소 & 2분 이상 누적 시)를 추적해 도넛 게이지 하단에 예상 남은 시간(`~45m left`, `~2h 30m left`, `~12h left`) 표시 및 `state.txt` 직렬화 연동
 
+### 리팩터링
+- **카드 렌더링 컨텍스트·트레이 보류 상태·공용 헬퍼 정리** (`src/ui.rs`, `src/color_picker.rs`, `src/resident.rs`, `src/low_memory.rs`, `src/config.rs`, `src/notifier.rs`):
+  - `CardRenderContext` 도입 및 `CardViewState::render` 메서드 통합으로 `render_battery_card` 10-인자(`#[allow(clippy::too_many_arguments)]`) 제거
+  - `ui.rs`·`color_picker.rs`의 중복 기기 목록 수집을 `collect_device_names()` 공용 헬퍼로 통합
+  - `resident.rs`의 6개 `pending_*` `Arc` 필드를 단일 `PendingTrayUpdates` 구조체로 통합
+  - `config.rs` 리스트 직렬화(`write_clean_list`) 및 `notifier.rs` 알림 발송(`send_notification`) 중복 제거
+
 ### 테스트
 - `cargo clippy --all-targets`: 경고 0개
 - `cargo test`: 36 passed / 0 failed (`discharge_estimator_computes_remaining_minutes_and_resets_on_charge`, `full_charge_notification_fires_once_and_resets_when_unplugged`, `formats_estimated_remaining_time`, 별명·숨김·`--manage` 테스트 추가)

@@ -10,12 +10,24 @@ use crate::poller::{PollerConfig, spawn_hid_poller};
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    CardViewState, WindowAction, card_clear_color, card_native_options, compute_window_size,
+    CardRenderContext, CardViewState, WindowAction, card_clear_color, card_native_options,
+    compute_window_size,
 };
 
 struct SharedBatteries {
     version: u64,
     devices: Vec<DeviceBattery>,
+}
+
+/// 트레이 콜백 스레드에서 UI 메인 스레드로 전달하는 보류 중인 UI/체크 상태 동기화 요청
+#[derive(Default)]
+struct PendingTrayUpdates {
+    threshold: Option<u8>,
+    autostart: Option<bool>,
+    full_notify: Option<bool>,
+    open_discovery: bool,
+    open_colors: bool,
+    open_manage: bool,
 }
 
 struct ResidentApp {
@@ -32,12 +44,7 @@ struct ResidentApp {
     shared_aliases: Arc<Mutex<HashMap<String, String>>>,
     visible: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
-    pending_threshold_sync: Arc<Mutex<Option<u8>>>,
-    pending_autostart_sync: Arc<Mutex<Option<bool>>>,
-    pending_full_notify_sync: Arc<Mutex<Option<bool>>>,
-    pending_open_discovery: Arc<AtomicBool>,
-    pending_open_colors: Arc<AtomicBool>,
-    pending_open_manage: Arc<AtomicBool>,
+    pending_tray: Arc<Mutex<PendingTrayUpdates>>,
     view: CardViewState,
 }
 
@@ -67,6 +74,39 @@ impl ResidentApp {
         self.tray
             .update_batteries(&self.devices, &self.device_aliases, &self.hidden_devices);
     }
+
+    fn apply_pending_tray_updates(&mut self) {
+        let updates = self
+            .pending_tray
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+
+        if let Some(pct) = updates.threshold {
+            self.tray.set_threshold_checked(pct);
+        }
+        if let Some(enabled) = updates.autostart {
+            self.tray.set_autostart_checked(enabled);
+        }
+        if let Some(enabled) = updates.full_notify {
+            self.tray.set_full_notify_checked(enabled);
+        }
+        if updates.open_discovery {
+            let tracked = self
+                .tracked_system
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let found = discover_devices(&tracked, &self.devices);
+            self.view.open_discovery(found);
+        }
+        if updates.open_colors {
+            self.view.open_colors();
+        }
+        if updates.open_manage {
+            self.view.open_manage();
+        }
+    }
 }
 
 impl eframe::App for ResidentApp {
@@ -85,41 +125,7 @@ impl eframe::App for ResidentApp {
             self.hide_to_tray(ui.ctx());
         }
 
-        if let Ok(mut pending) = self.pending_threshold_sync.lock()
-            && let Some(pct) = pending.take()
-        {
-            self.tray.set_threshold_checked(pct);
-        }
-
-        if let Ok(mut pending) = self.pending_autostart_sync.lock()
-            && let Some(enabled) = pending.take()
-        {
-            self.tray.set_autostart_checked(enabled);
-        }
-
-        if let Ok(mut pending) = self.pending_full_notify_sync.lock()
-            && let Some(enabled) = pending.take()
-        {
-            self.tray.set_full_notify_checked(enabled);
-        }
-
-        if self.pending_open_discovery.swap(false, Ordering::Relaxed) {
-            let tracked = self
-                .tracked_system
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let found = discover_devices(&tracked, &self.devices);
-            self.view.open_discovery(found);
-        }
-
-        if self.pending_open_colors.swap(false, Ordering::Relaxed) {
-            self.view.open_colors();
-        }
-
-        if self.pending_open_manage.swap(false, Ordering::Relaxed) {
-            self.view.open_manage();
-        }
+        self.apply_pending_tray_updates();
 
         let mut updated = false;
         if let Ok(state) = self.shared.lock()
@@ -141,14 +147,15 @@ impl eframe::App for ResidentApp {
         let visible_count = filter_visible_devices(&self.devices, &self.hidden_devices).len();
         self.view.sync_window_size(ui.ctx(), visible_count);
 
-        match self.view.render(
-            ui,
-            &self.devices,
-            &self.known_devices,
-            &self.device_colors,
-            &self.device_aliases,
-            &self.hidden_devices,
-        ) {
+        let render_ctx = CardRenderContext {
+            devices: &self.devices,
+            known_devices: &self.known_devices,
+            device_colors: &self.device_colors,
+            device_aliases: &self.device_aliases,
+            hidden_devices: &self.hidden_devices,
+        };
+
+        match self.view.render(ui, &render_ctx) {
             WindowAction::MinimizeToTray => self.hide_to_tray(ui.ctx()),
             WindowAction::QuitApp => {
                 self.quitting.store(true, Ordering::Relaxed);
@@ -236,12 +243,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let visible = Arc::new(AtomicBool::new(false));
             let quitting = Arc::new(AtomicBool::new(false));
             let config_state = Arc::new(Mutex::new(initial_config.clone()));
-            let pending_threshold_sync = Arc::new(Mutex::new(None));
-            let pending_autostart_sync = Arc::new(Mutex::new(None));
-            let pending_full_notify_sync = Arc::new(Mutex::new(None));
-            let pending_open_discovery = Arc::new(AtomicBool::new(false));
-            let pending_open_colors = Arc::new(AtomicBool::new(false));
-            let pending_open_manage = Arc::new(AtomicBool::new(false));
+            let pending_tray = Arc::new(Mutex::new(PendingTrayUpdates::default()));
 
             let weak_shared: Weak<Mutex<SharedBatteries>> = Arc::downgrade(&shared);
             let poller_ctx = cc.egui_ctx.clone();
@@ -271,12 +273,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let cb_threshold = Arc::clone(&threshold);
             let cb_full_notify = Arc::clone(&notify_full_charge);
             let cb_config = Arc::clone(&config_state);
-            let cb_pending = Arc::clone(&pending_threshold_sync);
-            let cb_autostart = Arc::clone(&pending_autostart_sync);
-            let cb_full_sync = Arc::clone(&pending_full_notify_sync);
-            let cb_discover = Arc::clone(&pending_open_discovery);
-            let cb_colors = Arc::clone(&pending_open_colors);
-            let cb_manage = Arc::clone(&pending_open_manage);
+            let cb_pending = Arc::clone(&pending_tray);
 
             let tray = AppTray::new(&initial_config, move |action| match action {
                 TrayAction::ToggleWindow => {
@@ -288,15 +285,21 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                     }
                 }
                 TrayAction::OpenDiscovery => {
-                    cb_discover.store(true, Ordering::Relaxed);
+                    if let Ok(mut p) = cb_pending.lock() {
+                        p.open_discovery = true;
+                    }
                     show_and_focus_window(&cb_ctx, &cb_visible);
                 }
                 TrayAction::OpenColors => {
-                    cb_colors.store(true, Ordering::Relaxed);
+                    if let Ok(mut p) = cb_pending.lock() {
+                        p.open_colors = true;
+                    }
                     show_and_focus_window(&cb_ctx, &cb_visible);
                 }
                 TrayAction::OpenManage => {
-                    cb_manage.store(true, Ordering::Relaxed);
+                    if let Ok(mut p) = cb_pending.lock() {
+                        p.open_manage = true;
+                    }
                     show_and_focus_window(&cb_ctx, &cb_visible);
                 }
                 TrayAction::SetLowBatteryThreshold(pct) => {
@@ -304,8 +307,8 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                     if let Ok(mut cfg) = cb_config.lock() {
                         cfg.set_low_battery_threshold(pct);
                     }
-                    if let Ok(mut pending) = cb_pending.lock() {
-                        *pending = Some(pct);
+                    if let Ok(mut p) = cb_pending.lock() {
+                        p.threshold = Some(pct);
                     }
                     cb_ctx.request_repaint();
                 }
@@ -316,8 +319,8 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                         !cb_full_notify.load(Ordering::Relaxed)
                     };
                     cb_full_notify.store(enabled, Ordering::Relaxed);
-                    if let Ok(mut pending) = cb_full_sync.lock() {
-                        *pending = Some(enabled);
+                    if let Ok(mut p) = cb_pending.lock() {
+                        p.full_notify = Some(enabled);
                     }
                     cb_ctx.request_repaint();
                 }
@@ -332,8 +335,8 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 TrayAction::ToggleAutoStart => {
                     let next = !crate::autostart::is_enabled();
                     let applied = crate::autostart::set_enabled(next);
-                    if let Ok(mut pending) = cb_autostart.lock() {
-                        *pending = Some(applied);
+                    if let Ok(mut p) = cb_pending.lock() {
+                        p.autostart = Some(applied);
                     }
                     cb_ctx.request_repaint();
                 }
@@ -357,12 +360,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 shared_aliases,
                 visible,
                 quitting,
-                pending_threshold_sync,
-                pending_autostart_sync,
-                pending_full_notify_sync,
-                pending_open_discovery,
-                pending_open_colors,
-                pending_open_manage,
+                pending_tray,
                 view: CardViewState::new(initial_size),
             }))
         }),

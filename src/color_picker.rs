@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 use crate::device::DeviceBattery;
 use crate::gauge;
-use crate::ui::{BTN_BG, TEXT_MUTED, dark_button, draw_list_row_rect};
+use crate::ui::{BTN_BG, TEXT_MUTED, collect_device_names, dark_button, draw_list_row_rect};
 
 pub const COLOR_LIST_WINDOW_SIZE: Vec2 = egui::vec2(360.0, 340.0);
 pub const COLOR_PICKER_WINDOW_SIZE: Vec2 = egui::vec2(468.0, 380.0);
@@ -130,26 +130,11 @@ fn collect_editable_device_names(
     known_devices: &[String],
     device_colors: &HashMap<String, [u8; 3]>,
 ) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for d in devices {
-        let name = d.name.to_string();
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    for name in known_devices {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    let mut saved: Vec<&String> = device_colors.keys().collect();
-    saved.sort();
-    for name in saved {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    names
+    collect_device_names(
+        devices,
+        known_devices,
+        device_colors.keys().map(String::as_str),
+    )
 }
 
 /// 색상 변경 패널 렌더링 (1단계: 기기 목록 → 2단계: 선택한 기기의 RGB 색상 선택기)
