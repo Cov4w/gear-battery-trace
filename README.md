@@ -11,10 +11,10 @@
   - **Razer**: VID(`0x1532`)의 90바이트 HID Feature Report 무선 마우스(HyperSpeed 동글·유선 연결) 자동 스캔 및 Transaction ID(`0x1F` → `0x3F` → `0xFF`) 자동 탐색
   - **추가 기기 탐색 (Bluetooth / 시스템 기기)**: 트레이 우클릭 → `추가 기기 탐색...`에서 연결된 Bluetooth 헤드셋·이어폰(AirPods, Marshall 등)을 스캔해 추적 가능 여부를 확인하고 클릭으로 추적 대상에 추가/제거 (macOS IOKit `Part Identifier` 지원으로 AirPods `(L)`/`(R)`/`(Case)` 구분 표시)
 - **공식 소프트웨어 공존 안정화 (G HUB & Synapse)**: 입력 버퍼 플러시, `SW_ID` 순환(`0x0B`~`0x0F`), 비정상 응답 필터링, 최대 3회 재시도 및 연속 실패 3회 미만 시 직전 정상 값 유지로 G HUB / Synapse 동시 실행 시에도 안정적으로 동작합니다.
-- **270° 오픈형 도넛 게이지 다중 카드 UI & 기기별 커스텀 색상**: 연결된 기기 수에 맞춰 최대 3열 그리드로 배치되며, 상단 호버 시 OS 스타일(macOS 신호등 / Windows 캡션 버튼) 최소화·종료 컨트롤과 종료 확인 오버레이를 제공합니다. 트레이 우클릭 → `색상 변경...`에서 기기별 도넛 게이지 색상을 24색 기본 팔레트·2D 색상/채도 스펙트럼·명도 바·RGB 수치 입력으로 커스터마이징하고 영구 저장할 수 있습니다.
+- **270° 오픈형 도넛 게이지 다중 카드 UI & 기기별 커스터마이징**: 연결된 기기 수에 맞춰 최대 3열 그리드로 배치되며, 방전 속도를 추적해 도넛 하단에 예상 남은 사용 시간(`~12h left`)을 표시합니다. 상단 호버 시 OS 스타일(macOS 신호등 / Windows 캡션 버튼) 최소화·종료 컨트롤과 종료 확인 오버레이를 제공하며, 트레이 우클릭 → `색상 변경...`에서 RGB/HSL 커스텀 색상을, `기기 관리...`에서 기기 별명(Alias) 변경 및 카드/트레이 숨김을 영구 저장할 수 있습니다.
 - **저메모리 모드 (팝업 프로세스 분리)**: 평소 백그라운드에서는 GUI/GPU 컨텍스트 없이 `winit` 최소 이벤트 루프·트레이·폴러만 상주하고, 아이콘 클릭 시에만 `--popup` 서브프로세스를 띄워 닫을 때 GPU 메모리를 즉시 반환합니다.
-- **저전력 OS 알림 (히스테리시스 & 설정 저장)**: 트레이 우클릭 메뉴에서 알림 기준(`끄기` / `10%`~`50%`, 기본 `20%`)과 저메모리 모드를 변경·영구 저장할 수 있으며, 기준 `+10%` 이상 회복 전까지 기기별 중복 알림을 방지합니다.
-- **크로스플랫폼 지원 & 안정성**: macOS(메뉴바 템플릿 아이콘 & 최저 잔량 요약 표시, `LaunchAgent` 로그인 시 자동 실행, `.app` 번들) 및 Windows 10/11(작업표시줄 트레이 툴팁 잔량 표시, `HKCU\...\Run` 시작 시 자동 실행, 정적 CRT 단독 `.exe` 빌드) 지원. OS 네이티브 단일 인스턴스 락(`flock` / `CreateMutexW`)으로 중복 실행과 HID 패킷 충돌을 방지합니다.
+- **저전력 & 완충(100%) OS 알림 (히스테리시스 & 설정 저장)**: 트레이 우클릭 메뉴에서 저전력 알림 기준(`끄기` / `10%`~`50%`, 기본 `20%`), `완충(100%) 알림`(충전 중 100% 도달 시 1회 안내), 저메모리 모드를 변경·영구 저장할 수 있으며, 기기별 중복 알림을 방지합니다.
+- **크로스플랫폼 트레이 & 안정성**: 팝업을 열지 않아도 트레이 우클릭 메뉴 상단에서 기기별 현재 잔량을 즉시 확인할 수 있습니다. macOS(메뉴바 템플릿 아이콘 & 최저 잔량 요약, `LaunchAgent` 로그인 시 자동 실행, `.app` 번들) 및 Windows 10/11(작업표시줄 트레이 툴팁 잔량, `HKCU\...\Run` 시작 시 자동 실행, 정적 CRT 단독 `.exe`)을 지원하며 OS 네이티브 단일 인스턴스 락(`flock` / `CreateMutexW`)으로 중복 실행을 방지합니다.
 
 ---
 
@@ -66,7 +66,7 @@ cargo build --release
 > **자동 빌드 다운로드 (Windows `.exe` / macOS `.app.zip`)**: `master` 푸시 또는 `v*` 태그 푸시 시 GitHub Actions(`.github/workflows/release.yml`)가 Windows 단독 `.exe`와 macOS `.app.zip`을 자동 빌드합니다. GitHub 저장소의 **Actions → 최신 실행 → Artifacts** 또는 **Releases**에서 바로 다운로드할 수 있습니다.
 
 ```bash
-# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Bluetooth/AirPods, RGB/HSL 색상 변환, 단일 인스턴스 락, macOS/Windows 자동 실행, CLI 분기, 히스테리시스 등 33건)
+# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Bluetooth/AirPods, RGB/HSL 색상 변환, 잔여 시간 추정, 완충/저전력 알림, 단일 인스턴스 락, macOS/Windows 자동 실행 등 36건)
 cargo test
 
 # 실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트
@@ -99,7 +99,7 @@ cargo test send_real_os_notification -- --ignored --nocapture
 | 동작 | 결과 |
 | --- | --- |
 | 트레이 / 메뉴바 아이콘 **좌클릭** | 배터리 팝업 카드 열기 / 숨기기 토글 |
-| 트레이 / 메뉴바 아이콘 **우클릭** | 컨텍스트 메뉴 (`열기 / 숨기기`, `추가 기기 탐색...`, `색상 변경...`, `설정 → 저메모리 모드 / 로그인 시 자동 실행(macOS·Windows) / 저전력 알림 기준`, `종료`) |
+| 트레이 / 메뉴바 아이콘 **우클릭** | 컨텍스트 메뉴 (상단 기기별 실시간 잔량 표시, `열기 / 숨기기`, `추가 기기 탐색...`, `색상 변경...`, `기기 관리...`, `설정 → 저메모리 모드 / 로그인 시 자동 실행(macOS·Windows) / 완충(100%) 알림 / 저전력 알림 기준`, `종료`) |
 | 팝업 카드 **드래그** | 창 위치 이동 |
 | 팝업 카드 상단 **호버 → 최소화(`−`)** 또는 `ESC` | 팝업 창만 숨기기 / 닫기 (백그라운드 폴링 유지) |
 | 팝업 카드 상단 **호버 → 종료(`×`)** | 확인 오버레이(`Cancel` / `Quit`, `ESC` 취소 · `Enter` 확인) 후 앱 완전 종료 |
@@ -128,7 +128,7 @@ gear-battery-trace/
 │   ├── setup.ps1         # Windows 10/11 원클릭 의존성 설치 스크립트
 │   └── package-macos.sh  # macOS .app 번들 및 배포용 .zip 패키징 스크립트
 └── src/
-    ├── main.rs           # CLI 인자(`--popup`, `--discover`, `--colors`, `--relaunch`) 분기 및 실행 모드 진입점
+    ├── main.rs           # CLI 인자(`--popup`, `--discover`, `--colors`, `--manage`, `--relaunch`) 분기 및 실행 모드 진입점
     ├── instance_lock.rs  # 단일 인스턴스 락 (macOS/Linux flock, Windows CreateMutexW)으로 중복 실행 방지
     ├── autostart.rs      # OS 로그인 시 자동 실행 (macOS LaunchAgent plist / Windows HKCU\...\Run 레지스트리)
     ├── color_picker.rs   # 다크 테마 RGB/HSL 색상 선택기 (24색 팔레트, 2D 스펙트럼 Mesh, 명도 바)
@@ -159,5 +159,6 @@ gear-battery-trace/
 - [x] 추가 기기 탐색 UI 및 Bluetooth 헤드셋·AirPods(`(L)`/`(R)`/`(Case)`) 추적 지원
 - [x] macOS(`LaunchAgent`) · Windows(`HKCU\...\Run`) 로그인 시 자동 실행 및 중복 실행 방지(단일 인스턴스 락) 구현
 - [x] 기기별 도넛 게이지 커스텀 색상 변경 UI (`색상 변경...`, RGB/HSL 선택기 & 영구 저장)
+- [x] 실사용 UX 확장 (완충 100% OS 알림, 기기 별명·숨김 `기기 관리...`, 트레이 우클릭 잔량 즉시 표시, 예상 남은 사용 시간 `~12h left`)
 - [ ] 추가 게이밍 브랜드(SteelSeries / Corsair / Pulsar 등) 지원 확장
 - [ ] Steam Utilities 출시 준비 (Windows 우선 · 무료 체험 Demo · 다국어 UI 검토)

@@ -274,6 +274,7 @@ fn filter_and_format_tracked(
             name: Arc::from(display_name),
             percentage: entry.percentage,
             is_charging: entry.is_charging,
+            estimated_remaining_mins: None,
         });
     }
 

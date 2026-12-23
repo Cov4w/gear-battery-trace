@@ -206,7 +206,8 @@ mod tests {
             std::process::id()
         ));
         let plist_path = dir.join("LaunchAgents").join("test.plist");
-        let exe = Path::new("/Applications/Gear Battery Trace.app/Contents/MacOS/gear-battery-trace");
+        let exe =
+            Path::new("/Applications/Gear Battery Trace.app/Contents/MacOS/gear-battery-trace");
 
         assert!(write_macos_plist(&plist_path, exe));
         assert!(plist_path.is_file());

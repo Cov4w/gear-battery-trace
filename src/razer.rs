@@ -146,6 +146,7 @@ impl BatteryProvider for RazerManager {
                     name: dev.name.clone(),
                     percentage,
                     is_charging,
+                    estimated_remaining_mins: None,
                 });
             }
             if !keep_alive {

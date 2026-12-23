@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,19 +14,22 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::color_picker::COLOR_LIST_WINDOW_SIZE;
-use crate::config::{AppConfig, read_battery_state, state_file_path, write_battery_state};
+use crate::config::{
+    AppConfig, filter_visible_devices, read_battery_state, state_file_path, write_battery_state,
+};
 use crate::device::DeviceBattery;
-use crate::poller::spawn_hid_poller;
+use crate::poller::{PollerConfig, spawn_hid_poller};
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    CardViewState, DISCOVERY_WINDOW_SIZE, WindowAction, card_clear_color, card_native_options,
-    compute_window_size,
+    CardViewState, DISCOVERY_WINDOW_SIZE, MANAGE_WINDOW_SIZE, WindowAction, card_clear_color,
+    card_native_options, compute_window_size,
 };
 
 pub const POPUP_ARG: &str = "--popup";
 pub const DISCOVER_ARG: &str = "--discover";
 pub const COLORS_ARG: &str = "--colors";
+pub const MANAGE_ARG: &str = "--manage";
 const POPUP_QUIT_SIGNAL: &str = "QUIT";
 const POPUP_RELOAD_SIGNAL: &str = "RELOAD_CONFIG";
 const POPUP_SYNC_INTERVAL: Duration = Duration::from_secs(1);
@@ -36,6 +40,7 @@ pub enum PopupStartMode {
     Normal,
     Discovery,
     Colors,
+    Manage,
 }
 
 // ============================================================================
@@ -115,6 +120,9 @@ impl PopupManager {
             PopupStartMode::Colors => {
                 cmd.arg(COLORS_ARG);
             }
+            PopupStartMode::Manage => {
+                cmd.arg(MANAGE_ARG);
+            }
         }
 
         if let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() {
@@ -177,13 +185,27 @@ impl PopupManager {
 struct LowMemoryDaemon {
     config: AppConfig,
     threshold: Arc<AtomicU8>,
+    notify_full_charge: Arc<AtomicBool>,
     tracked_system: Arc<Mutex<Vec<String>>>,
+    shared_aliases: Arc<Mutex<HashMap<String, String>>>,
     running: Arc<AtomicBool>,
     state_path: PathBuf,
     proxy: EventLoopProxy<DaemonEvent>,
     tray: Option<AppTray>,
     popup: PopupManager,
     latest_devices: Vec<DeviceBattery>,
+}
+
+impl LowMemoryDaemon {
+    fn refresh_tray(&mut self) {
+        if let Some(ref mut tray) = self.tray {
+            tray.update_batteries(
+                &self.latest_devices,
+                &self.config.device_aliases,
+                &self.config.hidden_devices,
+            );
+        }
+    }
 }
 
 impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
@@ -195,8 +217,12 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
         match AppTray::new(&self.config, move |action| {
             let _ = proxy.send_event(DaemonEvent::Tray(action));
         }) {
-            Ok(tray) => {
-                tray.update_batteries(&self.latest_devices);
+            Ok(mut tray) => {
+                tray.update_batteries(
+                    &self.latest_devices,
+                    &self.config.device_aliases,
+                    &self.config.hidden_devices,
+                );
                 self.tray = Some(tray);
             }
             Err(e) => eprintln!("트레이 생성 실패: {e}"),
@@ -217,16 +243,21 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 self.latest_devices = devices;
                 self.config
                     .record_known_devices(self.latest_devices.iter().map(|d| d.name.as_ref()));
-                if let Some(ref tray) = self.tray {
-                    tray.update_batteries(&self.latest_devices);
-                }
+                self.refresh_tray();
             }
             DaemonEvent::ReloadConfig => {
                 let fresh = AppConfig::load();
                 self.config.tracked_system_devices = fresh.tracked_system_devices.clone();
+                self.config.device_colors = fresh.device_colors;
+                self.config.device_aliases = fresh.device_aliases.clone();
+                self.config.hidden_devices = fresh.hidden_devices;
                 if let Ok(mut tracked) = self.tracked_system.lock() {
                     *tracked = fresh.tracked_system_devices;
                 }
+                if let Ok(mut aliases) = self.shared_aliases.lock() {
+                    *aliases = fresh.device_aliases;
+                }
+                self.refresh_tray();
             }
             DaemonEvent::Tray(TrayAction::ToggleWindow) => {
                 self.popup
@@ -248,11 +279,26 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                     &self.proxy,
                 );
             }
+            DaemonEvent::Tray(TrayAction::OpenManage) => {
+                self.popup.open_mode(
+                    PopupStartMode::Manage,
+                    &self.state_path,
+                    &self.latest_devices,
+                    &self.proxy,
+                );
+            }
             DaemonEvent::Tray(TrayAction::SetLowBatteryThreshold(pct)) => {
                 self.config.set_low_battery_threshold(pct);
                 self.threshold.store(pct, Ordering::Relaxed);
                 if let Some(ref tray) = self.tray {
                     tray.set_threshold_checked(pct);
+                }
+            }
+            DaemonEvent::Tray(TrayAction::ToggleFullChargeNotify) => {
+                let enabled = self.config.toggle_full_charge_notify();
+                self.notify_full_charge.store(enabled, Ordering::Relaxed);
+                if let Some(ref tray) = self.tray {
+                    tray.set_full_notify_checked(enabled);
                 }
             }
             DaemonEvent::Tray(TrayAction::ToggleLowMemoryMode) => {
@@ -309,7 +355,9 @@ pub fn run_daemon(config: AppConfig) {
 
     let proxy = event_loop.create_proxy();
     let threshold = Arc::new(AtomicU8::new(config.low_battery_threshold));
+    let notify_full_charge = Arc::new(AtomicBool::new(config.notify_full_charge));
     let tracked_system = Arc::new(Mutex::new(config.tracked_system_devices.clone()));
+    let shared_aliases = Arc::new(Mutex::new(config.device_aliases.clone()));
     let running = Arc::new(AtomicBool::new(true));
     let state_path = state_file_path();
     write_battery_state(&state_path, &[]);
@@ -318,8 +366,12 @@ pub fn run_daemon(config: AppConfig) {
     let poller_proxy = proxy.clone();
     let poller_state_path = state_path.clone();
     spawn_hid_poller(
-        Arc::clone(&threshold),
-        Arc::clone(&tracked_system),
+        PollerConfig {
+            threshold: Arc::clone(&threshold),
+            notify_full_charge: Arc::clone(&notify_full_charge),
+            tracked_system: Arc::clone(&tracked_system),
+            device_aliases: Arc::clone(&shared_aliases),
+        },
         move || poller_running.load(Ordering::Relaxed),
         move |devices| {
             write_battery_state(&poller_state_path, &devices);
@@ -330,7 +382,9 @@ pub fn run_daemon(config: AppConfig) {
     let mut daemon = LowMemoryDaemon {
         config,
         threshold,
+        notify_full_charge,
         tracked_system,
+        shared_aliases,
         running,
         state_path,
         proxy,
@@ -388,7 +442,9 @@ impl eframe::App for PopupApp {
                 self.devices = latest;
             }
         }
-        self.view.sync_window_size(ui.ctx(), self.devices.len());
+        let visible_count =
+            filter_visible_devices(&self.devices, &self.config.hidden_devices).len();
+        self.view.sync_window_size(ui.ctx(), visible_count);
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
 
         match self.view.render(
@@ -396,6 +452,8 @@ impl eframe::App for PopupApp {
             &self.devices,
             &self.config.known_devices,
             &self.config.device_colors,
+            &self.config.device_aliases,
+            &self.config.hidden_devices,
         ) {
             WindowAction::MinimizeToTray => {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -430,6 +488,14 @@ impl eframe::App for PopupApp {
                     &self.config.device_colors,
                 );
             }
+            WindowAction::SetDeviceAlias { name, alias } => {
+                self.config.set_device_alias(name, alias);
+                Self::send_signal(POPUP_RELOAD_SIGNAL);
+            }
+            WindowAction::SetDeviceHidden { name, hidden } => {
+                self.config.set_device_hidden(name, hidden);
+                Self::send_signal(POPUP_RELOAD_SIGNAL);
+            }
             WindowAction::None => {}
         }
     }
@@ -438,11 +504,13 @@ impl eframe::App for PopupApp {
 pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Result {
     let config = AppConfig::load();
     let initial_devices = read_battery_state(&state_path);
+    let visible_count = filter_visible_devices(&initial_devices, &config.hidden_devices).len();
 
     let initial_size = match start_mode {
         PopupStartMode::Discovery => DISCOVERY_WINDOW_SIZE,
         PopupStartMode::Colors => COLOR_LIST_WINDOW_SIZE,
-        PopupStartMode::Normal => compute_window_size(initial_devices.len()),
+        PopupStartMode::Manage => MANAGE_WINDOW_SIZE,
+        PopupStartMode::Normal => compute_window_size(visible_count),
     };
     let mut view = CardViewState::new(initial_size);
     match start_mode {
@@ -451,6 +519,7 @@ pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Res
             view.open_discovery(found);
         }
         PopupStartMode::Colors => view.open_colors(),
+        PopupStartMode::Manage => view.open_manage(),
         PopupStartMode::Normal => {}
     }
 

@@ -42,13 +42,18 @@ fn parse_launch_command(args: &[String]) -> LaunchCommand {
             PopupStartMode::Discovery
         } else if args.iter().any(|a| a == low_memory::COLORS_ARG) {
             PopupStartMode::Colors
+        } else if args.iter().any(|a| a == low_memory::MANAGE_ARG) {
+            PopupStartMode::Manage
         } else {
             PopupStartMode::Normal
         };
         let state_path = args
             .get(1)
             .filter(|a| {
-                a.as_str() != low_memory::DISCOVER_ARG && a.as_str() != low_memory::COLORS_ARG
+                !matches!(
+                    a.as_str(),
+                    low_memory::DISCOVER_ARG | low_memory::COLORS_ARG | low_memory::MANAGE_ARG
+                )
             })
             .map(PathBuf::from)
             .unwrap_or_else(state_file_path);
@@ -129,6 +134,13 @@ mod tests {
             LaunchCommand::Popup {
                 state_path: state_file_path(),
                 start_mode: PopupStartMode::Discovery,
+            }
+        );
+        assert_eq!(
+            parse_launch_command(&to_args(&["--popup", "--manage"])),
+            LaunchCommand::Popup {
+                state_path: state_file_path(),
+                start_mode: PopupStartMode::Manage,
             }
         );
     }

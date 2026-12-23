@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-12-23
+
+### 기능 확장 (실사용 UX 4종)
+- **완충(100%) OS 알림 옵션** (`src/notifier.rs`, `src/config.rs`, `src/poller.rs`, `src/tray.rs`):
+  - 충전 중 100% 도달 시 OS 알림을 1회 발송하고 케이블 분리 또는 95% 이하로 내려가기 전까지 중복 발송을 방지하는 히스테리시스 구현
+  - 트레이 `설정 → 완충(100%) 알림` 체크 토글 및 `config.txt`(`notify_full_charge=true/false`) 영구 저장 지원
+- **기기 별명(Alias) 변경 & 카드/트레이 숨김** (`src/ui.rs`, `src/config.rs`, `src/tray.rs`, `src/resident.rs`, `src/low_memory.rs`, `src/main.rs`):
+  - 트레이 우클릭 메뉴에 `기기 관리...` 추가 (저메모리 모드 `--popup --manage` 및 `RELOAD_CONFIG` 즉시 동기화 지원)
+  - 긴 모델명을 짧은 별명으로 변경(`device_alias=<원본>\t<별명>`)하거나 특정 기기를 카드·트레이 표시에서 숨김/표시(`hidden_device=<원본>`) 가능
+- **트레이 우클릭 메뉴 상단 기기 잔량 즉시 표시** (`src/tray.rs`):
+  - 팝업을 열지 않아도 트레이 우클릭 메뉴 상단 읽기 전용 항목으로 연결된 기기별 현재 잔량(`%` · `⚡`)과 별명을 바로 확인
+- **예상 남은 사용 시간(`~12h left`)** (`src/device.rs`, `src/poller.rs`, `src/gauge.rs`, `src/config.rs`):
+  - `DischargeEstimator`로 기기별 방전 속도(최소 2% 감소 & 2분 이상 누적 시)를 추적해 도넛 게이지 하단에 예상 남은 시간(`~45m left`, `~2h 30m left`, `~12h left`) 표시 및 `state.txt` 직렬화 연동
+
+### 테스트
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 36 passed / 0 failed (`discharge_estimator_computes_remaining_minutes_and_resets_on_charge`, `full_charge_notification_fires_once_and_resets_when_unplugged`, `formats_estimated_remaining_time`, 별명·숨김·`--manage` 테스트 추가)
+
+---
+
 ## 2026-12-21
 
 ### 기능 확장 (중복 실행 방지 & macOS 로그인 시 자동 실행)

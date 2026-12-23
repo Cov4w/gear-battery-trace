@@ -25,6 +25,7 @@ pub fn draw_donut_gauge(
     percentage: u8,
     is_charging: bool,
     custom_color: Option<[u8; 3]>,
+    estimated_remaining_mins: Option<u32>,
 ) {
     let size = Vec2::splat(GAUGE_SIZE);
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -81,20 +82,41 @@ pub fn draw_donut_gauge(
         Color32::WHITE,
     );
 
-    // 5. % 아래 상태 텍스트
-    let (status_text, status_color) = if is_charging {
-        ("⚡ Charging", COLOR_GREEN)
+    // 5. % 아래 상태 텍스트 (충전 중 / 예상 남은 시간 / Active)
+    let (status_text, status_color): (Cow<'static, str>, Color32) = if is_charging {
+        (Cow::Borrowed("⚡ Charging"), COLOR_GREEN)
+    } else if let Some(mins) = estimated_remaining_mins {
+        (Cow::Owned(format_remaining_time(mins)), COLOR_MUTED)
     } else {
-        ("Active", COLOR_MUTED)
+        (Cow::Borrowed("Active"), COLOR_MUTED)
     };
 
     painter.text(
         Pos2::new(center.x, center.y + 34.0),
         Align2::CENTER_CENTER,
         status_text,
-        FontId::proportional(14.0),
+        FontId::proportional(13.5),
         status_color,
     );
+}
+
+/// 예상 남은 시간(분)을 도넛 게이지 하단 표시용 짧은 문자열로 포맷
+pub fn format_remaining_time(mins: u32) -> String {
+    let mins = mins.max(1);
+    if mins < 60 {
+        format!("~{mins}m left")
+    } else if mins < 600 {
+        let hours = mins / 60;
+        let rem_mins = mins % 60;
+        if rem_mins >= 10 {
+            format!("~{hours}h {rem_mins}m left")
+        } else {
+            format!("~{hours}h left")
+        }
+    } else {
+        let hours = (mins + 30) / 60;
+        format!("~{hours}h left")
+    }
 }
 
 pub fn gauge_color_for(percentage: u8, is_charging: bool) -> Color32 {
@@ -165,5 +187,13 @@ mod tests {
         assert_eq!(gauge_color_for(49, false), COLOR_AMBER);
         assert_eq!(gauge_color_for(20, false), COLOR_AMBER);
         assert_eq!(gauge_color_for(19, false), COLOR_RED);
+    }
+
+    #[test]
+    fn formats_estimated_remaining_time() {
+        assert_eq!(format_remaining_time(45), "~45m left");
+        assert_eq!(format_remaining_time(65), "~1h left");
+        assert_eq!(format_remaining_time(150), "~2h 30m left");
+        assert_eq!(format_remaining_time(720), "~12h left");
     }
 }

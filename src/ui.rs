@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use crate::color_picker::{ColorEditorState, ColorPickerAction, draw_color_editor_panel};
+use crate::config::{display_name_for, filter_visible_devices};
 use crate::device::DeviceBattery;
 use crate::gauge;
 use crate::system_bt::{DiscoveredDevice, DiscoveryStatus};
@@ -12,6 +13,7 @@ const GAUGE_CELL_SIZE: f32 = 228.0;
 const WINDOW_PADDING: f32 = 16.0;
 const TOP_CONTROLS_OFFSET: f32 = 14.0;
 pub const DISCOVERY_WINDOW_SIZE: egui::Vec2 = egui::vec2(360.0, 340.0);
+pub const MANAGE_WINDOW_SIZE: egui::Vec2 = egui::vec2(390.0, 350.0);
 
 const CARD_BG: egui::Color32 = egui::Color32::from_rgb(13, 17, 23);
 const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(48, 54, 61);
@@ -99,12 +101,20 @@ pub struct DiscoveryState {
     pub pending_confirm: Option<ConfirmDeviceAction>,
 }
 
+#[derive(Debug, Default)]
+pub struct ManageState {
+    pub open: bool,
+    pub editing_device: Option<String>,
+    pub draft_alias: String,
+}
+
 /// 상주 모드(`ResidentApp`)와 팝업 프로세스(`PopupApp`)가 공용으로 사용하는 카드 UI 상태
 #[derive(Debug)]
 pub struct CardViewState {
     pub confirm_quit: bool,
     pub discovery: DiscoveryState,
     pub color_editor: ColorEditorState,
+    pub manage: ManageState,
     last_window_size: egui::Vec2,
 }
 
@@ -114,6 +124,7 @@ impl CardViewState {
             confirm_quit: false,
             discovery: DiscoveryState::default(),
             color_editor: ColorEditorState::default(),
+            manage: ManageState::default(),
             last_window_size: initial_size,
         }
     }
@@ -124,6 +135,9 @@ impl CardViewState {
         self.discovery.pending_confirm = None;
         self.color_editor.open = false;
         self.color_editor.selected_device = None;
+        self.manage.open = false;
+        self.manage.editing_device = None;
+        self.manage.draft_alias.clear();
     }
 
     pub fn open_discovery(&mut self, devices: Vec<DiscoveredDevice>) {
@@ -137,8 +151,13 @@ impl CardViewState {
         self.color_editor.open_list();
     }
 
+    pub fn open_manage(&mut self) {
+        self.close_subpanels();
+        self.manage.open = true;
+    }
+
     /// 공통 ESC 키 처리:
-    /// - 색상 RGB 선택(2단계) → 기기 목록(1단계) → 도넛 카드
+    /// - 색상/기기 관리 2단계 → 1단계 목록 → 도넛 카드
     /// - 탐색 화면 → 도넛 카드
     /// - 일반 카드 → 창 숨김/닫기(true)
     pub fn handle_escape(&mut self, ui: &egui::Ui) -> bool {
@@ -148,7 +167,15 @@ impl CardViewState {
         if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             return false;
         }
-        if self.color_editor.open {
+        if self.manage.open {
+            if self.manage.editing_device.is_some() {
+                self.manage.editing_device = None;
+                self.manage.draft_alias.clear();
+            } else {
+                self.manage.open = false;
+            }
+            false
+        } else if self.color_editor.open {
             if self.color_editor.selected_device.is_some() {
                 self.color_editor.selected_device = None;
             } else {
@@ -163,13 +190,15 @@ impl CardViewState {
         }
     }
 
-    pub fn sync_window_size(&mut self, ctx: &egui::Context, device_count: usize) {
-        let target_size = if self.color_editor.open {
+    pub fn sync_window_size(&mut self, ctx: &egui::Context, visible_device_count: usize) {
+        let target_size = if self.manage.open {
+            MANAGE_WINDOW_SIZE
+        } else if self.color_editor.open {
             self.color_editor.window_size()
         } else if self.discovery.open {
             DISCOVERY_WINDOW_SIZE
         } else {
-            compute_window_size(device_count)
+            compute_window_size(visible_device_count)
         };
         if target_size != self.last_window_size {
             self.last_window_size = target_size;
@@ -183,15 +212,20 @@ impl CardViewState {
         devices: &[DeviceBattery],
         known_devices: &[String],
         device_colors: &HashMap<String, [u8; 3]>,
+        device_aliases: &HashMap<String, String>,
+        hidden_devices: &[String],
     ) -> WindowAction {
         render_battery_card(
             ui,
             devices,
             known_devices,
             device_colors,
+            device_aliases,
+            hidden_devices,
             &mut self.confirm_quit,
             &mut self.discovery,
             &mut self.color_editor,
+            &mut self.manage,
         )
     }
 }
@@ -206,6 +240,8 @@ pub enum WindowAction {
     RescanDiscovery,
     SetDeviceColor { name: String, rgb: [u8; 3] },
     ClearDeviceColor(String),
+    SetDeviceAlias { name: String, alias: String },
+    SetDeviceHidden { name: String, hidden: bool },
 }
 
 pub fn compute_window_size(device_count: usize) -> egui::Vec2 {
@@ -254,14 +290,18 @@ pub fn card_native_options(
 /// 공통 도넛 게이지 카드, 추가 기기 탐색 & 색상 변경 UI 렌더링 (상주 모드 & --popup 모드 공용)
 /// - 상단에 마우스를 올리면 OS 스타일에 맞는 종료(×) / 최소화(−) 버튼 표시
 /// - 종료 버튼 클릭 시 확인 오버레이를 한 번 거쳐 최종 종료
+#[allow(clippy::too_many_arguments)]
 fn render_battery_card(
     ui: &mut egui::Ui,
     devices: &[DeviceBattery],
     known_devices: &[String],
     device_colors: &HashMap<String, [u8; 3]>,
+    device_aliases: &HashMap<String, String>,
+    hidden_devices: &[String],
     confirm_quit: &mut bool,
     discovery: &mut DiscoveryState,
     color_editor: &mut ColorEditorState,
+    manage: &mut ManageState,
 ) -> WindowAction {
     let mut action = WindowAction::None;
 
@@ -305,6 +345,23 @@ fn render_battery_card(
                 over_control = hovered;
             }
 
+            if manage.open {
+                let manage_action = draw_manage_panel(
+                    ui,
+                    devices,
+                    known_devices,
+                    device_aliases,
+                    hidden_devices,
+                    manage,
+                );
+                if manage_action != WindowAction::None {
+                    action = manage_action;
+                }
+
+                handle_window_drag(ui, top_hover_zone, over_control);
+                return;
+            }
+
             if color_editor.open {
                 match draw_color_editor_panel(
                     ui,
@@ -339,23 +396,33 @@ fn render_battery_card(
                 return;
             }
 
+            let visible_devices = filter_visible_devices(devices, hidden_devices);
             if devices.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.add(egui::Label::new("Searching for wireless devices...").selectable(false));
                 });
+            } else if visible_devices.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.add(
+                        egui::Label::new("All connected devices are hidden.")
+                            .selectable(false),
+                    );
+                });
             } else {
                 ui.add_space(TOP_CONTROLS_OFFSET);
                 ui.vertical_centered(|ui| {
-                    for row in devices.chunks(MAX_COLUMNS) {
+                    for row in visible_devices.chunks(MAX_COLUMNS) {
                         ui.horizontal(|ui| {
                             for dev in row {
                                 let custom_color = device_colors.get(dev.name.as_ref()).copied();
+                                let display_name = display_name_for(&dev.name, device_aliases);
                                 gauge::draw_donut_gauge(
                                     ui,
-                                    &dev.name,
+                                    display_name,
                                     dev.percentage,
                                     dev.is_charging,
                                     custom_color,
+                                    dev.estimated_remaining_mins,
                                 );
                             }
                         });
@@ -502,6 +569,238 @@ fn draw_discovery_panel(ui: &mut egui::Ui, discovery: &mut DiscoveryState) -> Wi
                 ui.add_space(6.0);
             }
         });
+
+    action
+}
+
+/// 기기 별명 변경 및 카드/트레이 숨김 관리 화면
+fn draw_manage_panel(
+    ui: &mut egui::Ui,
+    devices: &[DeviceBattery],
+    known_devices: &[String],
+    device_aliases: &HashMap<String, String>,
+    hidden_devices: &[String],
+    manage: &mut ManageState,
+) -> WindowAction {
+    if let Some(target_name) = manage.editing_device.clone() {
+        return draw_alias_editor(ui, &target_name, manage);
+    }
+
+    let mut action = WindowAction::None;
+    let mut names: Vec<String> = Vec::new();
+    for dev in devices {
+        if !names.iter().any(|n| n == dev.name.as_ref()) {
+            names.push(dev.name.to_string());
+        }
+    }
+    for name in known_devices {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.clone());
+        }
+    }
+    for name in device_aliases.keys() {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.clone());
+        }
+    }
+    for name in hidden_devices {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.clone());
+        }
+    }
+
+    ui.add_space(24.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Manage Devices")
+                .size(15.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if ui.add(dark_button("Back", 11.5)).clicked() {
+                manage.open = false;
+            }
+        });
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Rename devices with short aliases or hide them from cards.")
+                .size(11.0)
+                .color(TEXT_MUTED),
+        );
+    });
+    ui.add_space(8.0);
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if names.is_empty() {
+                ui.add_space(48.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("No known devices yet.")
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                return;
+            }
+
+            for raw_name in &names {
+                let alias = device_aliases.get(raw_name).map(String::as_str);
+                let is_hidden = hidden_devices.iter().any(|h| h == raw_name);
+                let row_width = (ui.available_width() - 16.0).max(200.0);
+
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let (rect, _resp) = draw_list_row_rect(ui, row_width, 48.0, false);
+
+                    let painter = ui.painter();
+                    let primary_text = alias.unwrap_or(raw_name.as_str());
+                    let primary_color = if is_hidden {
+                        TEXT_MUTED
+                    } else {
+                        egui::Color32::WHITE
+                    };
+                    painter.text(
+                        egui::pos2(rect.left() + 12.0, rect.top() + 16.0),
+                        egui::Align2::LEFT_CENTER,
+                        primary_text,
+                        egui::FontId::proportional(13.0),
+                        primary_color,
+                    );
+
+                    let subtitle = match (alias.is_some(), is_hidden) {
+                        (true, true) => format!("{raw_name} · Hidden"),
+                        (true, false) => raw_name.clone(),
+                        (false, true) => "Hidden".to_string(),
+                        (false, false) => "Visible".to_string(),
+                    };
+                    painter.text(
+                        egui::pos2(rect.left() + 12.0, rect.top() + 33.0),
+                        egui::Align2::LEFT_CENTER,
+                        subtitle,
+                        egui::FontId::proportional(10.5),
+                        TEXT_MUTED,
+                    );
+
+                    // 우측 Rename / Hide(Show) 버튼 배치
+                    let btn_area = egui::Rect::from_min_max(
+                        egui::pos2(rect.right() - 130.0, rect.top()),
+                        egui::pos2(rect.right() - 8.0, rect.bottom()),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(btn_area), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let hide_label = if is_hidden { "Show" } else { "Hide" };
+                            if ui.add(dark_button(hide_label, 11.0)).clicked() {
+                                action = WindowAction::SetDeviceHidden {
+                                    name: raw_name.clone(),
+                                    hidden: !is_hidden,
+                                };
+                            }
+                            if ui.add(dark_button("Rename", 11.0)).clicked() {
+                                manage.editing_device = Some(raw_name.clone());
+                                manage.draft_alias = alias.unwrap_or(raw_name.as_str()).to_string();
+                            }
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+            }
+        });
+
+    action
+}
+
+fn draw_alias_editor(
+    ui: &mut egui::Ui,
+    raw_name: &str,
+    manage: &mut ManageState,
+) -> WindowAction {
+    let mut action = WindowAction::None;
+
+    ui.add_space(24.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Rename Device")
+                .size(15.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if ui.add(dark_button("Back", 11.5)).clicked() {
+                manage.editing_device = None;
+                manage.draft_alias.clear();
+            }
+        });
+    });
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(format!("Original: {raw_name}"))
+                .size(11.5)
+                .color(TEXT_MUTED),
+        );
+    });
+
+    ui.add_space(10.0);
+    let mut submit = false;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let edit_resp = ui.add_sized(
+            [ui.available_width() - 16.0, 28.0],
+            egui::TextEdit::singleline(&mut manage.draft_alias)
+                .hint_text("Enter short alias (ASCII/English)")
+                .char_limit(32),
+        );
+        if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+    });
+
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let save_btn = egui::Button::new(
+            egui::RichText::new("Save")
+                .size(12.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+        )
+        .fill(egui::Color32::from_rgb(46, 160, 67))
+        .corner_radius(6.0);
+
+        if ui.add_sized([74.0, 28.0], save_btn).clicked() || submit {
+            action = WindowAction::SetDeviceAlias {
+                name: raw_name.to_string(),
+                alias: manage.draft_alias.trim().to_string(),
+            };
+            manage.editing_device = None;
+            manage.draft_alias.clear();
+        }
+
+        if ui
+            .add_sized([74.0, 28.0], dark_button("Reset", 12.0))
+            .clicked()
+        {
+            action = WindowAction::SetDeviceAlias {
+                name: raw_name.to_string(),
+                alias: String::new(),
+            };
+            manage.editing_device = None;
+            manage.draft_alias.clear();
+        }
+    });
 
     action
 }

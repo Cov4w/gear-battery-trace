@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hidapi::{DeviceInfo, HidApi, HidError};
 
@@ -29,6 +30,74 @@ pub struct DeviceBattery {
     pub name: Arc<str>,
     pub percentage: u8,
     pub is_charging: bool,
+    /// 방전 속도 기반 예상 남은 사용 시간(분). 충전 중이거나 샘플이 부족하면 None
+    pub estimated_remaining_mins: Option<u32>,
+}
+
+/// 최소 방전 변화량(%) 및 경과 시간(초) 이상 누적되었을 때만 잔여 시간 추정
+const MIN_ESTIMATE_DROP_PCT: u8 = 2;
+const MIN_ESTIMATE_ELAPSED_SECS: f64 = 120.0;
+const MAX_ESTIMATE_MINS: u32 = 999 * 60;
+
+#[derive(Debug, Clone, Copy)]
+struct DischargeAnchor {
+    anchor_pct: u8,
+    anchor_time: Instant,
+    last_pct: u8,
+    last_estimate_mins: Option<u32>,
+}
+
+/// 기기별 배터리 방전 속도를 추적해 예상 남은 사용 시간(분)을 계산
+#[derive(Debug, Default)]
+pub struct DischargeEstimator {
+    states: HashMap<String, DischargeAnchor>,
+}
+
+impl DischargeEstimator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(
+        &mut self,
+        device_id: &str,
+        percentage: u8,
+        is_charging: bool,
+        now: Instant,
+    ) -> Option<u32> {
+        if is_charging || percentage == 0 {
+            self.states.remove(device_id);
+            return None;
+        }
+
+        let state = self.states.entry(device_id.to_string()).or_insert(DischargeAnchor {
+            anchor_pct: percentage,
+            anchor_time: now,
+            last_pct: percentage,
+            last_estimate_mins: None,
+        });
+
+        // 잔량이 이전보다 올라갔으면(재충전·건전지 교체 등) 기준점 초기화
+        if percentage > state.last_pct {
+            state.anchor_pct = percentage;
+            state.anchor_time = now;
+            state.last_pct = percentage;
+            state.last_estimate_mins = None;
+            return None;
+        }
+
+        state.last_pct = percentage;
+        let dropped = state.anchor_pct.saturating_sub(percentage);
+        let elapsed_secs = now.saturating_duration_since(state.anchor_time).as_secs_f64();
+
+        if dropped >= MIN_ESTIMATE_DROP_PCT && elapsed_secs >= MIN_ESTIMATE_ELAPSED_SECS {
+            let secs_per_pct = elapsed_secs / f64::from(dropped);
+            let remaining_mins = (f64::from(percentage) * secs_per_pct / 60.0).round() as u32;
+            state.last_estimate_mins = Some(remaining_mins.clamp(1, MAX_ESTIMATE_MINS));
+        }
+
+        state.last_estimate_mins
+    }
 }
 
 /// 브랜드별 HID 기기 탐색 및 배터리 조회 공통 인터페이스
@@ -162,5 +231,34 @@ mod tests {
         );
         assert_eq!(res, Err("fatal"));
         assert_eq!(fatal_calls, 1);
+    }
+
+    #[test]
+    fn discharge_estimator_computes_remaining_minutes_and_resets_on_charge() {
+        let mut est = DischargeEstimator::new();
+        let t0 = Instant::now();
+
+        // 초기 샘플 및 1% 감소만으로는 추정치 미생성
+        assert_eq!(est.update("mouse", 80, false, t0), None);
+        assert_eq!(
+            est.update("mouse", 79, false, t0 + Duration::from_secs(300)),
+            None
+        );
+
+        // 10분(600초) 동안 2% 감소 → 1%당 5분 → 남은 78%는 390분(6.5시간)
+        assert_eq!(
+            est.update("mouse", 78, false, t0 + Duration::from_secs(600)),
+            Some(390)
+        );
+
+        // 충전 시작 시 즉시 초기화
+        assert_eq!(
+            est.update("mouse", 78, true, t0 + Duration::from_secs(660)),
+            None
+        );
+        assert_eq!(
+            est.update("mouse", 85, false, t0 + Duration::from_secs(900)),
+            None
+        );
     }
 }

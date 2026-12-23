@@ -72,6 +72,7 @@ impl LogicalDevice {
             name: self.name.clone(),
             percentage,
             is_charging,
+            estimated_remaining_mins: None,
         }
     }
 }

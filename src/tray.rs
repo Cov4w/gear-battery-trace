@@ -1,16 +1,22 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::config::{AppConfig, DEFAULT_LOW_BATTERY_THRESHOLD, THRESHOLD_PRESETS};
+use crate::config::{
+    AppConfig, DEFAULT_LOW_BATTERY_THRESHOLD, THRESHOLD_PRESETS, display_name_for,
+    filter_visible_devices,
+};
 use crate::device::DeviceBattery;
 
 const MENU_TOGGLE_ID: &str = "toggle";
 const MENU_DISCOVER_ID: &str = "discover";
 const MENU_COLORS_ID: &str = "colors";
+const MENU_MANAGE_ID: &str = "manage";
 const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
 const MENU_AUTOSTART_ID: &str = "autostart";
+const MENU_FULL_NOTIFY_ID: &str = "notify_full_charge";
 const MENU_THRESHOLD_PREFIX: &str = "threshold:";
 const MENU_QUIT_ID: &str = "quit";
 
@@ -23,8 +29,10 @@ pub enum TrayAction {
     ToggleWindow,
     OpenDiscovery,
     OpenColors,
+    OpenManage,
     ToggleLowMemoryMode,
     ToggleAutoStart,
+    ToggleFullChargeNotify,
     SetLowBatteryThreshold(u8),
     Quit,
 }
@@ -32,8 +40,11 @@ pub enum TrayAction {
 /// 시스템 트레이(macOS 메뉴바 / Windows 10·11 작업표시줄) 관리 구조체
 pub struct AppTray {
     tray_icon: TrayIcon,
+    menu: Menu,
+    device_status_items: Vec<MenuItem>,
     low_memory_item: CheckMenuItem,
     autostart_item: Option<CheckMenuItem>,
+    full_notify_item: CheckMenuItem,
     threshold_items: Vec<(u8, CheckMenuItem)>,
 }
 
@@ -47,12 +58,21 @@ impl AppTray {
         let on_action = Arc::new(on_action);
 
         let menu = Menu::new();
+
+        // 상단: 연결된 기기 배터리 잔량 읽기 전용 표시 영역
+        let initial_status = MenuItem::new("기기 검색 중...", false, None);
+        let _ = menu.append(&initial_status);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let device_status_items = vec![initial_status];
+
         let toggle_item = MenuItem::with_id(MENU_TOGGLE_ID, "열기 / 숨기기", true, None);
         let discover_item = MenuItem::with_id(MENU_DISCOVER_ID, "추가 기기 탐색...", true, None);
         let colors_item = MenuItem::with_id(MENU_COLORS_ID, "색상 변경...", true, None);
+        let manage_item = MenuItem::with_id(MENU_MANAGE_ID, "기기 관리...", true, None);
         let _ = menu.append(&toggle_item);
         let _ = menu.append(&discover_item);
         let _ = menu.append(&colors_item);
+        let _ = menu.append(&manage_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
 
         // 설정 서브메뉴
@@ -79,6 +99,15 @@ impl AppTray {
             item
         });
 
+        let full_notify_item = CheckMenuItem::with_id(
+            MENU_FULL_NOTIFY_ID,
+            "완충(100%) 알림",
+            true,
+            config.notify_full_charge,
+            None,
+        );
+        let _ = settings_menu.append(&full_notify_item);
+
         // 저전력 OS 알림 기준 서브메뉴
         let threshold_menu = Submenu::new("저전력 알림 기준", true);
         let mut threshold_items = Vec::with_capacity(THRESHOLD_PRESETS.len());
@@ -101,7 +130,7 @@ impl AppTray {
         // 참고: tray-icon 0.28.0 Windows 구현의 set_tooltip()은 NIF_GUID를 전달하지 않아
         // with_guid() 사용 시 툴팁 갱신이 실패하므로 GUID 없이 등록함
         let builder = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false) // 좌클릭: 창 토글, 우클릭: 컨텍스트 메뉴
             .with_tooltip("gear-battery-trace (기기 검색 중...)")
             .with_autosave_name("gear-battery-trace"); // macOS 메뉴바 위치 기억
@@ -137,8 +166,11 @@ impl AppTray {
 
         Ok(Self {
             tray_icon,
+            menu,
+            device_status_items,
             low_memory_item,
             autostart_item,
+            full_notify_item,
             threshold_items,
         })
     }
@@ -153,18 +185,45 @@ impl AppTray {
         }
     }
 
+    pub fn set_full_notify_checked(&self, enabled: bool) {
+        self.full_notify_item.set_checked(enabled);
+    }
+
     pub fn set_threshold_checked(&self, threshold: u8) {
         for (pct, item) in &self.threshold_items {
             item.set_checked(*pct == threshold);
         }
     }
 
-    /// 트레이 툴팁(macOS/Windows) 및 메뉴바 텍스트(macOS)에 연결된 모든 기기 배터리 반영
-    pub fn update_batteries(&self, devices: &[DeviceBattery]) {
-        if let Err(e) = self.tray_icon.set_tooltip(Some(format_tooltip(devices))) {
+    /// 트레이 툴팁, 메뉴바 텍스트(macOS), 우클릭 상단 읽기 전용 잔량 목록을 갱신
+    pub fn update_batteries(
+        &mut self,
+        devices: &[DeviceBattery],
+        aliases: &HashMap<String, String>,
+        hidden_devices: &[String],
+    ) {
+        let visible = filter_visible_devices(devices, hidden_devices);
+
+        if let Err(e) = self
+            .tray_icon
+            .set_tooltip(Some(format_tooltip(&visible, aliases)))
+        {
             eprintln!("트레이 툴팁 갱신 실패: {e}");
         }
-        self.tray_icon.set_title(Some(format_title(devices)));
+        self.tray_icon.set_title(Some(format_title(&visible)));
+
+        // 우클릭 메뉴 상단 기기별 잔량 읽기 전용 항목 갱신
+        for item in self.device_status_items.drain(..) {
+            let _ = self.menu.remove(&item);
+        }
+        for (idx, line) in format_menu_status_lines(&visible, aliases)
+            .into_iter()
+            .enumerate()
+        {
+            let item = MenuItem::new(line, false, None);
+            let _ = self.menu.insert(&item, idx);
+            self.device_status_items.push(item);
+        }
     }
 }
 
@@ -173,8 +232,10 @@ fn parse_menu_action(id: &str) -> Option<TrayAction> {
         MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
         MENU_DISCOVER_ID => Some(TrayAction::OpenDiscovery),
         MENU_COLORS_ID => Some(TrayAction::OpenColors),
+        MENU_MANAGE_ID => Some(TrayAction::OpenManage),
         MENU_LOW_MEMORY_ID => Some(TrayAction::ToggleLowMemoryMode),
         MENU_AUTOSTART_ID => Some(TrayAction::ToggleAutoStart),
+        MENU_FULL_NOTIFY_ID => Some(TrayAction::ToggleFullChargeNotify),
         MENU_QUIT_ID => Some(TrayAction::Quit),
         _ => id
             .strip_prefix(MENU_THRESHOLD_PREFIX)?
@@ -184,17 +245,33 @@ fn parse_menu_action(id: &str) -> Option<TrayAction> {
     }
 }
 
-fn format_tooltip(devices: &[DeviceBattery]) -> String {
+fn format_device_line(d: &DeviceBattery, aliases: &HashMap<String, String>) -> String {
+    let name = display_name_for(&d.name, aliases);
+    let suffix = if d.is_charging { " ⚡" } else { "" };
+    format!("{name}: {}%{suffix}", d.percentage)
+}
+
+fn format_menu_status_lines(
+    devices: &[&DeviceBattery],
+    aliases: &HashMap<String, String>,
+) -> Vec<String> {
+    if devices.is_empty() {
+        return vec!["연결된 기기 없음".to_string()];
+    }
+    devices
+        .iter()
+        .map(|d| format_device_line(d, aliases))
+        .collect()
+}
+
+fn format_tooltip(devices: &[&DeviceBattery], aliases: &HashMap<String, String>) -> String {
     if devices.is_empty() {
         return "gear-battery-trace (연결된 기기 없음)".to_string();
     }
 
     let raw = devices
         .iter()
-        .map(|d| {
-            let suffix = if d.is_charging { " ⚡" } else { "" };
-            format!("{}: {}%{suffix}", d.name, d.percentage)
-        })
+        .map(|d| format_device_line(d, aliases))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -221,7 +298,7 @@ fn truncate_utf16(text: &str, max_units: usize) -> String {
     out
 }
 
-fn format_title(devices: &[DeviceBattery]) -> String {
+fn format_title(devices: &[&DeviceBattery]) -> String {
     let Some(min_pct) = devices.iter().map(|d| d.percentage).min() else {
         return String::new();
     };
@@ -285,6 +362,7 @@ mod tests {
             name: Arc::from(name),
             percentage,
             is_charging,
+            estimated_remaining_mins: None,
         }
     }
 
@@ -296,6 +374,7 @@ mod tests {
             Some(TrayAction::OpenDiscovery)
         );
         assert_eq!(parse_menu_action("colors"), Some(TrayAction::OpenColors));
+        assert_eq!(parse_menu_action("manage"), Some(TrayAction::OpenManage));
         assert_eq!(
             parse_menu_action("low_memory_mode"),
             Some(TrayAction::ToggleLowMemoryMode)
@@ -303,6 +382,10 @@ mod tests {
         assert_eq!(
             parse_menu_action("autostart"),
             Some(TrayAction::ToggleAutoStart)
+        );
+        assert_eq!(
+            parse_menu_action("notify_full_charge"),
+            Some(TrayAction::ToggleFullChargeNotify)
         );
         assert_eq!(parse_menu_action("quit"), Some(TrayAction::Quit));
         assert_eq!(
@@ -314,30 +397,47 @@ mod tests {
     }
 
     #[test]
-    fn formats_tooltip_and_title() {
-        assert_eq!(format_tooltip(&[]), "gear-battery-trace (연결된 기기 없음)");
-        assert_eq!(format_title(&[]), "");
+    fn formats_tooltip_title_and_menu_lines_with_aliases() {
+        let mut aliases = HashMap::new();
+        aliases.insert("Mouse".to_string(), "DAV3".to_string());
 
-        let two = vec![
+        assert_eq!(
+            format_tooltip(&[], &aliases),
+            "gear-battery-trace (연결된 기기 없음)"
+        );
+        assert_eq!(format_title(&[]), "");
+        assert_eq!(format_menu_status_lines(&[], &aliases), vec!["연결된 기기 없음"]);
+
+        let two = [
             sample_device("Mouse", 80, false),
             sample_device("Keyboard", 45, true),
         ];
-        assert_eq!(format_tooltip(&two), "Mouse: 80%\nKeyboard: 45% ⚡");
-        assert_eq!(format_title(&two), " 45%");
+        let two_refs: Vec<&DeviceBattery> = two.iter().collect();
+        assert_eq!(
+            format_tooltip(&two_refs, &aliases),
+            "DAV3: 80%\nKeyboard: 45% ⚡"
+        );
+        assert_eq!(format_title(&two_refs), " 45%");
+        assert_eq!(
+            format_menu_status_lines(&two_refs, &aliases),
+            vec!["DAV3: 80%", "Keyboard: 45% ⚡"]
+        );
 
-        let four = vec![
+        let four = [
             sample_device("A", 90, false),
             sample_device("B", 30, false),
             sample_device("C", 75, false),
             sample_device("D", 50, false),
         ];
-        assert_eq!(format_title(&four), " 30%");
+        let four_refs: Vec<&DeviceBattery> = four.iter().collect();
+        assert_eq!(format_title(&four_refs), " 30%");
 
         // Windows NOTIFYICONDATAW.szTip 127 UTF-16 제한 준수 검증
         let many: Vec<DeviceBattery> = (1..=6)
             .map(|i| sample_device(&format!("Razer DeathAdder V3 HyperSpeed #{i}"), 50, true))
             .collect();
-        let tooltip = format_tooltip(&many);
+        let many_refs: Vec<&DeviceBattery> = many.iter().collect();
+        let tooltip = format_tooltip(&many_refs, &aliases);
         assert!(tooltip.encode_utf16().count() <= MAX_TOOLTIP_UTF16_UNITS);
         assert!(tooltip.ends_with('…'));
     }
