@@ -37,11 +37,17 @@ pub enum TrayAction {
     Quit,
 }
 
+const INITIAL_STATUS_LABEL: &str = "기기 검색 중...";
+const INITIAL_TOOLTIP: &str = "gear-battery-trace (기기 검색 중...)";
+
 /// 시스템 트레이(macOS 메뉴바 / Windows 10·11 작업표시줄) 관리 구조체
 pub struct AppTray {
     tray_icon: TrayIcon,
     menu: Menu,
     device_status_items: Vec<MenuItem>,
+    last_tooltip: String,
+    last_title: String,
+    last_menu_lines: Vec<String>,
     low_memory_item: CheckMenuItem,
     autostart_item: Option<CheckMenuItem>,
     full_notify_item: CheckMenuItem,
@@ -60,7 +66,7 @@ impl AppTray {
         let menu = Menu::new();
 
         // 상단: 연결된 기기 배터리 잔량 읽기 전용 표시 영역
-        let initial_status = MenuItem::new("기기 검색 중...", false, None);
+        let initial_status = MenuItem::new(INITIAL_STATUS_LABEL, false, None);
         let _ = menu.append(&initial_status);
         let _ = menu.append(&PredefinedMenuItem::separator());
         let device_status_items = vec![initial_status];
@@ -132,7 +138,7 @@ impl AppTray {
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false) // 좌클릭: 창 토글, 우클릭: 컨텍스트 메뉴
-            .with_tooltip("gear-battery-trace (기기 검색 중...)")
+            .with_tooltip(INITIAL_TOOLTIP)
             .with_autosave_name("gear-battery-trace"); // macOS 메뉴바 위치 기억
 
         // macOS는 템플릿 아이콘(라이트/다크 자동 반전), Windows는 컬러 아이콘 사용
@@ -168,6 +174,9 @@ impl AppTray {
             tray_icon,
             menu,
             device_status_items,
+            last_tooltip: INITIAL_TOOLTIP.to_string(),
+            last_title: String::new(),
+            last_menu_lines: vec![INITIAL_STATUS_LABEL.to_string()],
             low_memory_item,
             autostart_item,
             full_notify_item,
@@ -195,7 +204,7 @@ impl AppTray {
         }
     }
 
-    /// 트레이 툴팁, 메뉴바 텍스트(macOS), 우클릭 상단 읽기 전용 잔량 목록을 갱신
+    /// 트레이 툴팁, 메뉴바 텍스트(macOS), 우클릭 상단 읽기 전용 잔량 목록을 변경분만 갱신
     pub fn update_batteries(
         &mut self,
         devices: &[DeviceBattery],
@@ -204,25 +213,58 @@ impl AppTray {
     ) {
         let visible = filter_visible_devices(devices, hidden_devices);
 
-        if let Err(e) = self
-            .tray_icon
-            .set_tooltip(Some(format_tooltip(&visible, aliases)))
-        {
-            eprintln!("트레이 툴팁 갱신 실패: {e}");
+        let tooltip = format_tooltip(&visible, aliases);
+        if tooltip != self.last_tooltip {
+            match self.tray_icon.set_tooltip(Some(&tooltip)) {
+                Ok(()) => self.last_tooltip = tooltip,
+                Err(e) => eprintln!("트레이 툴팁 갱신 실패: {e}"),
+            }
         }
-        self.tray_icon.set_title(Some(format_title(&visible)));
 
-        // 우클릭 메뉴 상단 기기별 잔량 읽기 전용 항목 갱신
-        for item in self.device_status_items.drain(..) {
-            let _ = self.menu.remove(&item);
+        let title = format_title(&visible);
+        if title != self.last_title {
+            self.tray_icon.set_title(Some(&title));
+            self.last_title = title;
         }
-        for (idx, line) in format_menu_status_lines(&visible, aliases)
-            .into_iter()
-            .enumerate()
-        {
+
+        // 우클릭 메뉴 상단 기기별 잔량 읽기 전용 항목을 제자리(set_text) + 차이분만 반영
+        let new_lines = format_menu_status_lines(&visible, aliases);
+        if new_lines == self.last_menu_lines {
+            return;
+        }
+
+        let common_len = self.device_status_items.len().min(new_lines.len());
+        for i in 0..common_len {
+            if self.last_menu_lines.get(i) != Some(&new_lines[i]) {
+                self.device_status_items[i].set_text(&new_lines[i]);
+                if let Some(slot) = self.last_menu_lines.get_mut(i) {
+                    *slot = new_lines[i].clone();
+                }
+            }
+        }
+
+        // 개수가 줄어든 경우 뒤쪽 초과 항목부터 제거 (구분선 인덱스 유지)
+        while self.device_status_items.len() > new_lines.len() {
+            let Some(item) = self.device_status_items.last() else {
+                break;
+            };
+            if self.menu.remove(item).is_ok() {
+                self.device_status_items.pop();
+                self.last_menu_lines.pop();
+            } else {
+                break;
+            }
+        }
+
+        // 개수가 늘어난 경우 구분선 앞 오름차순 인덱스에 삽입
+        for (idx, line) in new_lines.iter().enumerate().skip(common_len) {
             let item = MenuItem::new(line, false, None);
-            let _ = self.menu.insert(&item, idx);
-            self.device_status_items.push(item);
+            if self.menu.insert(&item, idx).is_ok() {
+                self.device_status_items.push(item);
+                self.last_menu_lines.push(line.clone());
+            } else {
+                break;
+            }
         }
     }
 }

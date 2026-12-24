@@ -38,11 +38,13 @@ pub struct DeviceBattery {
 const MIN_ESTIMATE_DROP_PCT: u8 = 2;
 const MIN_ESTIMATE_ELAPSED_SECS: f64 = 120.0;
 const MAX_ESTIMATE_MINS: u32 = 999 * 60;
+pub const ESTIMATOR_STALE_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy)]
 struct DischargeAnchor {
     anchor_pct: u8,
     anchor_time: Instant,
+    last_seen: Instant,
     last_pct: u8,
     last_estimate_mins: Option<u32>,
 }
@@ -70,12 +72,27 @@ impl DischargeEstimator {
             return None;
         }
 
-        let state = self.states.entry(device_id.to_string()).or_insert(DischargeAnchor {
-            anchor_pct: percentage,
-            anchor_time: now,
-            last_pct: percentage,
-            last_estimate_mins: None,
-        });
+        // 장시간(1시간 이상) 미관측 후 복귀한 기기는 이전 앵커를 버리고 새로 측정
+        if self
+            .states
+            .get(device_id)
+            .is_some_and(|s| now.saturating_duration_since(s.last_seen) >= ESTIMATOR_STALE_AGE)
+        {
+            self.states.remove(device_id);
+        }
+
+        let state = self
+            .states
+            .entry(device_id.to_string())
+            .or_insert(DischargeAnchor {
+                anchor_pct: percentage,
+                anchor_time: now,
+                last_seen: now,
+                last_pct: percentage,
+                last_estimate_mins: None,
+            });
+
+        state.last_seen = now;
 
         // 잔량이 이전보다 올라갔으면(재충전·건전지 교체 등) 기준점 초기화
         if percentage > state.last_pct {
@@ -97,6 +114,12 @@ impl DischargeEstimator {
         }
 
         state.last_estimate_mins
+    }
+
+    /// `max_age` 이상 관측되지 않은 오래된 기기 ID 상태 정리
+    pub fn prune_stale(&mut self, now: Instant, max_age: Duration) {
+        self.states
+            .retain(|_, state| now.saturating_duration_since(state.last_seen) < max_age);
     }
 }
 
@@ -260,5 +283,11 @@ mod tests {
             est.update("mouse", 85, false, t0 + Duration::from_secs(900)),
             None
         );
+
+        // 1시간 이상 미관측 후 복귀 시 기존 앵커 만료 및 prune_stale 동작 확인
+        let t_later = t0 + Duration::from_secs(900) + ESTIMATOR_STALE_AGE;
+        assert_eq!(est.update("mouse", 80, false, t_later), None);
+        est.prune_stale(t_later + ESTIMATOR_STALE_AGE, ESTIMATOR_STALE_AGE);
+        assert!(est.states.is_empty());
     }
 }

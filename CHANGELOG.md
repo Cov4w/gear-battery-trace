@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-12-24
+
+### 성능 / 메모리 최적화 (Codex 2회 교차 검증 기반)
+- **트레이 메뉴·툴팁 변경분 갱신 및 `MenuItem` 제자리 재사용** (`src/tray.rs`):
+  - `last_tooltip`, `last_title`, `last_menu_lines` 캐시를 추가해 ETA 등 비표시 필드 변경 시 불필요한 AppKit/OS 트레이 갱신 차단 (성공 시에만 캐시 반영)
+  - 우클릭 상단 기기 잔량 항목을 매번 삭제·재생성하지 않고 변경된 행만 `set_text()`로 제자리 갱신하고, 개수 변동 시 뒤에서부터 `remove()`·구분선 앞 오름차순 `insert()` 처리
+- **무기기 HID 재스캔 백오프 및 불필요한 할당 제거** (`src/poller.rs`):
+  - `HidApi::new()` 초기 열거 직후 첫 틱의 중복 `refresh_devices()` 제거 및 `refresh_devices()` 성공 시에만 `scan()` 수행
+  - HID 기기 수 기준 스케줄러(`RescanSchedule`) 도입: 연결 중 **12초** 유지, HID 기기 0대일 때 **3→6→12→15초** 단계적 백오프(마지막 HID 소실 시 3초부터 재시도)로 유휴 시 HID 재스캔 빈도 80% 절감 및 힙 단편화 완화
+  - 매 3초 `device_aliases` `HashMap` 전체 복제 제거
+- **방전 추정기 오래된 기기 ID 정리** (`src/device.rs`):
+  - `DischargeEstimator`에 `last_seen` 기반 1시간 만료 검사(복귀 ID 사전 만료 포함) 및 `prune_stale()` 추가
+
+### 테스트
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 37 passed / 0 failed (`rescan_schedule_backs_off_when_empty_and_resets_on_disconnect` 추가, `DischargeEstimator` 만료·정리 검증 확장)
+
+---
+
 ## 2026-12-23
 
 ### 기능 확장 (실사용 UX 4종)
