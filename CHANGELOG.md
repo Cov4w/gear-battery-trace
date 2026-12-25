@@ -23,6 +23,20 @@
 
 ---
 
+## 2026-12-25
+
+### 기능 확장 (Pulsar 무선 마우스 지원)
+- **Pulsar 17바이트 HID 벤더 프로토콜 지원** (`src/pulsar.rs`, `src/poller.rs`, `src/system_bt.rs`, `src/main.rs`):
+  - VID `0x3710`의 제어 컬렉션(`UsagePage 0xFF02` / `Usage 0x02`, Linux `Interface 1` 폴백)을 자동 스캔하는 `PulsarManager` 구현
+  - `Report ID 0x08` / `cmd 0x04` 17바이트 배터리 조회 패킷, `0x55 - sum(0..16)` 체크섬 검증, `Byte 2 == 0x00` 상태 검증 및 `BatteryCache` 유예 캐시·재시도 적용
+  - `LED 8K Dongle Gen.2` (`0x3710:0x5502`) 실기기에서 배터리 잔량(`75%`, `4017 mV`)·충전 상태·절전 오프라인 처리 정상 검증
+
+### 테스트
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 39 passed / 0 failed (`builds_valid_17byte_battery_request`, `parses_valid_response_and_rejects_invalid_or_offline`, 수동 실기기 테스트 `probe_real_pulsar_devices` 추가)
+
+---
+
 ## 2026-12-23
 
 ### 기능 확장 (실사용 UX 4종)

@@ -10,6 +10,7 @@ use crate::device::{
 };
 use crate::logitech::LogitechManager;
 use crate::notifier::LowBatteryNotifier;
+use crate::pulsar::PulsarManager;
 use crate::razer::RazerManager;
 use crate::system_bt::SystemBtProvider;
 
@@ -75,11 +76,12 @@ impl RescanSchedule {
     }
 }
 
-/// HID 브랜드 프로바이더(Logitech, Razer) 생성
+/// HID 브랜드 프로바이더(Logitech, Razer, Pulsar) 생성
 fn create_hid_providers() -> Vec<Box<dyn BatteryProvider>> {
     vec![
         Box::new(LogitechManager::new()),
         Box::new(RazerManager::new()),
+        Box::new(PulsarManager::new()),
     ]
 }
 

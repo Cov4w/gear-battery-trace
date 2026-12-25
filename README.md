@@ -6,9 +6,10 @@
 
 ## 주요 기능
 
-- **멀티 브랜드 무선 기기 자동 탐지 (Logitech · Razer · Bluetooth/시스템 기기)**:
+- **멀티 브랜드 무선 기기 자동 탐지 (Logitech · Razer · Pulsar · Bluetooth/시스템 기기)**:
   - **Logitech**: VID(`0x046D`)의 모든 HID++ 2.0 기기(USB 유선·블루투스 직결 및 LIGHTSPEED / Unifying / Bolt 수신기 슬롯) 자동 스캔
   - **Razer**: VID(`0x1532`)의 90바이트 HID Feature Report 무선 마우스(HyperSpeed 동글·유선 연결) 자동 스캔 및 Transaction ID(`0x1F` → `0x3F` → `0xFF`) 자동 탐색
+  - **Pulsar**: VID(`0x3710`)의 17바이트 HID 벤더 프로토콜(`UsagePage 0xFF02`, `Report ID 0x08`, `cmd 0x04`) 무선 마우스·8K 동글 자동 스캔 및 배터리/충전 상태 조회
   - **추가 기기 탐색 (Bluetooth / 시스템 기기)**: 트레이 우클릭 → `추가 기기 탐색...`에서 연결된 Bluetooth 헤드셋·이어폰(AirPods, Marshall 등)을 스캔해 추적 가능 여부를 확인하고 클릭으로 추적 대상에 추가/제거 (macOS IOKit `Part Identifier` 지원으로 AirPods `(L)`/`(R)`/`(Case)` 구분 표시)
 - **공식 소프트웨어 공존 안정화 (G HUB & Synapse)**: 입력 버퍼 플러시, `SW_ID` 순환(`0x0B`~`0x0F`), 비정상 응답 필터링, 최대 3회 재시도 및 연속 실패 3회 미만 시 직전 정상 값 유지로 G HUB / Synapse 동시 실행 시에도 안정적으로 동작합니다.
 - **270° 오픈형 도넛 게이지 다중 카드 UI & 기기별 커스터마이징**: 연결된 기기 수에 맞춰 최대 3열 그리드로 배치되며, 방전 속도를 추적해 도넛 하단에 예상 남은 사용 시간(`~12h left`)을 표시합니다. 상단 호버 시 OS 스타일(macOS 신호등 / Windows 캡션 버튼) 최소화·종료 컨트롤과 종료 확인 오버레이를 제공하며, 트레이 우클릭 → `색상 변경...`에서 RGB/HSL 커스텀 색상을, `기기 관리...`에서 기기 별명(Alias) 변경 및 카드/트레이 숨김을 영구 저장할 수 있습니다.
@@ -24,6 +25,7 @@
 | --- | --- | --- | --- |
 | Logitech | LIGHTSPEED / Unifying / Bolt 수신기 (`0x01`~`0x06`), 유선·Bluetooth 직결 (`0xFF`) | `0x046D` | HID++ 2.0 (`0x1004` Unified Battery, `0x1000` Battery Status, `0x1001` Battery Voltage) |
 | Razer | HyperSpeed 2.4GHz 동글 / USB 유선 연결 (무선 마우스) | `0x1532` | 90바이트 HID Feature Report (`Class 0x07`, `0x80` 배터리 / `0x84` 충전 상태, TxID `0x1F`/`0x3F`/`0xFF`) |
+| Pulsar | 8K 동글 (Gen.2) / 2.4GHz 무선 마우스 | `0x3710` | 17바이트 HID 벤더 프로토콜 (`UsagePage 0xFF02`, `Report ID 0x08`, `cmd 0x04`, 체크섬 `0x55 - sum`) |
 | Bluetooth / 시스템 기기 | AirPods, Bluetooth 헤드셋·주변기기 (`추가 기기 탐색...`으로 선택 등록) | 브랜드 무관 | macOS: IOKit `IOPSCopyPowerSourcesByType(4)` (`(L)`/`(R)`/`(Case)` 지원) / Windows: Bluetooth PnP 배터리 속성 |
 
 > macOS에서 Razer 등 USB HID 장치를 조회하려면 `시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링`에 터미널(또는 실행 앱) 권한을 허용해야 합니다. 추후 Pulsar 등 추가 브랜드도 확장할 예정입니다.
@@ -66,11 +68,14 @@ cargo build --release
 > **자동 빌드 다운로드 (Windows `.exe` / macOS `.app.zip`)**: `master` 푸시 또는 `v*` 태그 푸시 시 GitHub Actions(`.github/workflows/release.yml`)가 Windows 단독 `.exe`와 macOS `.app.zip`을 자동 빌드합니다. GitHub 저장소의 **Actions → 최신 실행 → Artifacts** 또는 **Releases**에서 바로 다운로드할 수 있습니다.
 
 ```bash
-# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Bluetooth/AirPods, RGB/HSL 색상 변환, 잔여 시간 추정, 재스캔 백오프, 완충/저전력 알림, 단일 인스턴스 락 등 37건)
+# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Pulsar 17B 프로토콜, Bluetooth/AirPods, RGB/HSL 색상 변환, 잔여 시간 추정, 재스캔 백오프, 완충/저전력 알림, 단일 인스턴스 락 등 39건)
 cargo test
 
 # 실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트
 cargo test probe_real_razer -- --ignored --nocapture
+
+# 실제 연결된 Pulsar 무선 마우스 배터리 조회 수동 테스트
+cargo test probe_real_pulsar -- --ignored --nocapture
 
 # 실제 연결된 Bluetooth/AirPods·HID 기기 탐색 수동 테스트
 cargo test probe_real_discovery -- --ignored --nocapture
@@ -136,8 +141,9 @@ gear-battery-trace/
     ├── device.rs         # 브랜드 독립 도메인 모델(DeviceBattery), BatteryProvider, BatteryCache, 공용 HID/재시도 헬퍼
     ├── logitech.rs       # Logitech HID++ 2.0 기기 스캔, 프로토콜 자동 감지 및 배터리 조회
     ├── razer.rs          # Razer 90바이트 HID Feature Report 기기 스캔 및 배터리/충전 조회
+    ├── pulsar.rs         # Pulsar 17바이트 HID(0xFF02 / Report ID 0x08) 기기 스캔 및 배터리/충전 조회
     ├── system_bt.rs      # 추가 기기 탐색 및 사용자 등록 Bluetooth/시스템 기기 프로바이더 (macOS IOKit / Windows PnP)
-    ├── poller.rs         # 공통 백그라운드 멀티 브랜드(Logitech/Razer/Bluetooth) 폴링 스레드 및 알림 연동
+    ├── poller.rs         # 공통 백그라운드 멀티 브랜드(Logitech/Razer/Pulsar/Bluetooth) 폴링 스레드 및 알림 연동
     ├── resident.rs       # 상주 모드 (단일 프로세스 eframe + 트레이)
     ├── low_memory.rs     # 저메모리 트레이 데몬(winit) 및 --popup 서브프로세스
     ├── ui.rs             # 다중 기기 카드 UI, 추가 기기 탐색 리스트, OS별 상단 호버 컨트롤, 확인 오버레이
@@ -160,5 +166,6 @@ gear-battery-trace/
 - [x] macOS(`LaunchAgent`) · Windows(`HKCU\...\Run`) 로그인 시 자동 실행 및 중복 실행 방지(단일 인스턴스 락) 구현
 - [x] 기기별 도넛 게이지 커스텀 색상 변경 UI (`색상 변경...`, RGB/HSL 선택기 & 영구 저장)
 - [x] 실사용 UX 확장 (완충 100% OS 알림, 기기 별명·숨김 `기기 관리...`, 트레이 우클릭 잔량 즉시 표시, 예상 남은 사용 시간 `~12h left`)
-- [ ] 추가 게이밍 브랜드(SteelSeries / Corsair / Pulsar 등) 지원 확장
+- [x] Pulsar 무선 마우스·8K 동글(17바이트 HID `0xFF02` / `Report ID 0x08`) 자동 탐지 및 실기기 검증
+- [ ] 추가 게이밍 브랜드(SteelSeries / Corsair 등) 지원 확장
 - [ ] Steam Utilities 출시 준비 (Windows 우선 · 무료 체험 Demo · 다국어 UI 검토)

@@ -10,6 +10,7 @@ const SYSTEM_POLL_COOLDOWN: Duration = Duration::from_secs(10);
 
 const LOGITECH_VID: u16 = 0x046D;
 const RAZER_VID: u16 = 0x1532;
+const PULSAR_VID: u16 = 0x3710;
 const APPLE_INTERNAL_VID: u16 = 0x05AC;
 
 /// 추가 기기 탐색 화면에서 표시할 기기 상태
@@ -179,7 +180,7 @@ pub fn discover_devices(
             if name.is_empty() || seen_names.contains(&name) {
                 continue;
             }
-            if (vid == LOGITECH_VID || vid == RAZER_VID)
+            if (vid == LOGITECH_VID || vid == RAZER_VID || vid == PULSAR_VID)
                 && results
                     .iter()
                     .any(|r| matches!(r.status, DiscoveryStatus::BuiltInTracking(_)) && r.name == name)

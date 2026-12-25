@@ -10,6 +10,7 @@ mod logitech;
 mod low_memory;
 mod notifier;
 mod poller;
+mod pulsar;
 mod razer;
 mod resident;
 mod system_bt;
