@@ -6,10 +6,8 @@ use std::time::{Duration, Instant};
 use hidapi::{HidApi, HidDevice, HidError};
 
 use crate::device::{
-    BatteryCache, BatteryProvider, DeviceBattery, product_name_or, retry_transient,
+    BatteryCache, BatteryProvider, DeviceBattery, LOGITECH_VID, product_name_or, retry_transient,
 };
-
-const LOGITECH_VID: u16 = 0x046D;
 
 // HID++ 2.0 Long Report 인터페이스 Usage Page / Usage
 const HIDPP_USAGE_PAGE_LEGACY: u16 = 0xFF00;
@@ -67,13 +65,7 @@ struct LogicalDevice {
 
 impl LogicalDevice {
     fn to_battery(&self, percentage: u8, is_charging: bool) -> DeviceBattery {
-        DeviceBattery {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            percentage,
-            is_charging,
-            estimated_remaining_mins: None,
-        }
+        DeviceBattery::new(self.id.clone(), self.name.clone(), percentage, is_charging)
     }
 }
 

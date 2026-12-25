@@ -31,9 +31,15 @@
   - `Report ID 0x08` / `cmd 0x04` 17바이트 배터리 조회 패킷, `0x55 - sum(0..16)` 체크섬 검증, `Byte 2 == 0x00` 상태 검증 및 `BatteryCache` 유예 캐시·재시도 적용
   - `LED 8K Dongle Gen.2` (`0x3710:0x5502`) 실기기에서 배터리 잔량(`75%`, `4017 mV`)·충전 상태·절전 오프라인 처리 정상 검증
 
+### 리팩터링
+- **HID 프로바이더 공용 상수·생성자·캐시 헬퍼 통합** (`src/device.rs`, `src/pulsar.rs`, `src/razer.rs`, `src/logitech.rs`, `src/system_bt.rs`):
+  - 중복 선언되던 브랜드 VID 상수(`LOGITECH_VID`, `RAZER_VID`, `PULSAR_VID`)를 `device.rs`로 단일화
+  - `DeviceBattery::new()` 및 `BatteryCache::apply_result()` 헬퍼로 프로바이더별 생성·오류 유예 보일러플레이트 통합
+  - `PulsarManager::scan()`에 물리적 분리 인터페이스 정리(`retain`) 추가 및 `is_pulsar_candidate_interface()` 순수 함수 분리
+
 ### 테스트
 - `cargo clippy --all-targets`: 경고 0개
-- `cargo test`: 39 passed / 0 failed (`builds_valid_17byte_battery_request`, `parses_valid_response_and_rejects_invalid_or_offline`, 수동 실기기 테스트 `probe_real_pulsar_devices` 추가)
+- `cargo test`: 40 passed / 0 failed (`builds_valid_17byte_battery_request`, `matches_pulsar_candidate_interfaces`, `parses_valid_response_and_rejects_invalid_or_offline`, 수동 실기기 테스트 `probe_real_pulsar_devices` 추가)
 
 ---
 

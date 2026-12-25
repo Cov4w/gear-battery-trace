@@ -6,10 +6,9 @@ use std::time::Duration;
 use hidapi::{HidApi, HidDevice, HidError};
 
 use crate::device::{
-    BatteryCache, BatteryProvider, DeviceBattery, product_name_or, retry_transient,
+    BatteryCache, BatteryProvider, DeviceBattery, RAZER_VID, product_name_or, retry_transient,
 };
 
-const RAZER_VID: u16 = 0x1532;
 const RAZER_REPORT_LEN: usize = 90;
 const HID_PACKET_LEN: usize = RAZER_REPORT_LEN + 1; // 선두 Report ID(0x00) 포함
 
@@ -133,21 +132,17 @@ impl BatteryProvider for RazerManager {
         let mut dead_paths = Vec::new();
 
         for (path, dev) in &mut self.devices {
-            let (reading, keep_alive) = match read_battery_and_charging_with_retry(&dev.hid, dev.tx_id) {
-                Ok(reading) => (Some(dev.cache.record_success(reading)), true),
-                Err(RazerError::Io) => (None, false),
-                Err(RazerError::Offline | RazerError::Protocol) => {
-                    dev.cache.record_transient_failure()
-                }
-            };
+            let (reading, keep_alive) = dev.cache.apply_result(
+                read_battery_and_charging_with_retry(&dev.hid, dev.tx_id),
+                |e| matches!(e, RazerError::Io),
+            );
             if let Some((percentage, is_charging)) = reading {
-                results.push(DeviceBattery {
-                    id: dev.id.clone(),
-                    name: dev.name.clone(),
+                results.push(DeviceBattery::new(
+                    dev.id.clone(),
+                    dev.name.clone(),
                     percentage,
                     is_charging,
-                    estimated_remaining_mins: None,
-                });
+                ));
             }
             if !keep_alive {
                 dead_paths.push(path.clone());

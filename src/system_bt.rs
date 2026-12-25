@@ -4,13 +4,13 @@ use std::time::{Duration, Instant};
 
 use hidapi::HidApi;
 
-use crate::device::{BatteryProvider, DeviceBattery, open_hid_api, product_name_or};
+use crate::device::{
+    BatteryProvider, DeviceBattery, LOGITECH_VID, PULSAR_VID, RAZER_VID, open_hid_api,
+    product_name_or,
+};
 
 const SYSTEM_POLL_COOLDOWN: Duration = Duration::from_secs(10);
 
-const LOGITECH_VID: u16 = 0x046D;
-const RAZER_VID: u16 = 0x1532;
-const PULSAR_VID: u16 = 0x3710;
 const APPLE_INTERNAL_VID: u16 = 0x05AC;
 
 /// 추가 기기 탐색 화면에서 표시할 기기 상태
@@ -270,13 +270,12 @@ fn filter_and_format_tracked(
             (format!("sysbt:{}#{idx}", entry.name), name)
         };
 
-        devices.push(DeviceBattery {
-            id: Arc::from(id),
-            name: Arc::from(display_name),
-            percentage: entry.percentage,
-            is_charging: entry.is_charging,
-            estimated_remaining_mins: None,
-        });
+        devices.push(DeviceBattery::new(
+            Arc::from(id),
+            Arc::from(display_name),
+            entry.percentage,
+            entry.is_charging,
+        ));
     }
 
     devices

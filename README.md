@@ -68,7 +68,7 @@ cargo build --release
 > **자동 빌드 다운로드 (Windows `.exe` / macOS `.app.zip`)**: `master` 푸시 또는 `v*` 태그 푸시 시 GitHub Actions(`.github/workflows/release.yml`)가 Windows 단독 `.exe`와 macOS `.app.zip`을 자동 빌드합니다. GitHub 저장소의 **Actions → 최신 실행 → Artifacts** 또는 **Releases**에서 바로 다운로드할 수 있습니다.
 
 ```bash
-# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Pulsar 17B 프로토콜, Bluetooth/AirPods, RGB/HSL 색상 변환, 잔여 시간 추정, 재스캔 백오프, 완충/저전력 알림, 단일 인스턴스 락 등 39건)
+# 단위 테스트 실행 (Logitech HID++, Razer 90B 리포트, Pulsar 17B 프로토콜, Bluetooth/AirPods, RGB/HSL 색상 변환, 잔여 시간 추정, 재스캔 백오프, 완충/저전력 알림, 단일 인스턴스 락 등 40건)
 cargo test
 
 # 실제 연결된 Razer 무선 마우스 배터리 조회 수동 테스트

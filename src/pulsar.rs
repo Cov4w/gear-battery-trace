@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 
-use crate::device::{BatteryCache, BatteryProvider, DeviceBattery, product_name_or, retry_transient};
+use crate::device::{
+    BatteryCache, BatteryProvider, DeviceBattery, PULSAR_VID, product_name_or, retry_transient,
+};
 
-pub const PULSAR_VID: u16 = 0x3710;
 const PULSAR_USAGE_PAGE: u16 = 0xFF02;
 const PULSAR_USAGE: u16 = 0x02;
 const REPORT_ID: u8 = 0x08;
@@ -35,29 +36,36 @@ struct OpenedPulsarDevice {
 }
 
 /// Pulsar 무선 마우스(VID 0x3710, 17바이트 Report ID 0x08) 탐색 및 배터리 조회 매니저
+#[derive(Default)]
 pub struct PulsarManager {
     devices: HashMap<CString, OpenedPulsarDevice>,
 }
 
 impl PulsarManager {
     pub fn new() -> Self {
-        Self {
-            devices: HashMap::new(),
-        }
+        Self::default()
     }
 }
 
 impl BatteryProvider for PulsarManager {
     fn scan(&mut self, api: &HidApi) {
+        let mut seen_paths = HashSet::new();
         let mut candidates: Vec<&DeviceInfo> = api
             .device_list()
-            .filter(|info| is_pulsar_candidate(info))
+            .filter(|info| {
+                is_pulsar_candidate_interface(
+                    info.vendor_id(),
+                    info.usage_page(),
+                    info.usage(),
+                    info.interface_number(),
+                )
+            })
             .collect();
         candidates.sort_by(|a, b| a.path().cmp(b.path()));
 
         for info in candidates {
             let path = info.path().to_owned();
-            if self.devices.contains_key(&path) {
+            if !seen_paths.insert(path.clone()) || self.devices.contains_key(&path) {
                 continue;
             }
 
@@ -83,6 +91,9 @@ impl BatteryProvider for PulsarManager {
                 },
             );
         }
+
+        // 물리적으로 분리된 인터페이스 정리
+        self.devices.retain(|path, _| seen_paths.contains(path));
     }
 
     fn read_all(&mut self) -> Vec<DeviceBattery> {
@@ -90,21 +101,18 @@ impl BatteryProvider for PulsarManager {
         let mut dead_paths = Vec::new();
 
         for (path, dev) in &mut self.devices {
-            let (reading, keep_alive) = match query_battery_with_retry(&dev.hid) {
-                Ok(val) => (Some(dev.cache.record_success(val)), true),
-                Err(PulsarError::Io) => (None, false),
-                Err(PulsarError::Protocol | PulsarError::Offline) => {
-                    dev.cache.record_transient_failure()
-                }
-            };
+            let (reading, keep_alive) = dev
+                .cache
+                .apply_result(query_battery_with_retry(&dev.hid), |e| {
+                    matches!(e, PulsarError::Io)
+                });
             if let Some((percentage, is_charging)) = reading {
-                results.push(DeviceBattery {
-                    id: dev.id.clone(),
-                    name: dev.name.clone(),
+                results.push(DeviceBattery::new(
+                    dev.id.clone(),
+                    dev.name.clone(),
                     percentage,
                     is_charging,
-                    estimated_remaining_mins: None,
-                });
+                ));
             }
             if !keep_alive {
                 dead_paths.push(path.clone());
@@ -124,15 +132,19 @@ impl BatteryProvider for PulsarManager {
     }
 }
 
-fn is_pulsar_candidate(info: &DeviceInfo) -> bool {
-    if info.vendor_id() != PULSAR_VID {
+fn is_pulsar_candidate_interface(
+    vid: u16,
+    usage_page: u16,
+    usage: u16,
+    interface_number: i32,
+) -> bool {
+    if vid != PULSAR_VID {
         return false;
     }
-    let up = info.usage_page();
-    let u = info.usage();
     // macOS / Windows: 17바이트 Report ID 0x08이 속한 벤더 컬렉션(0xFF02 / 0x02)
     // Linux hidraw 등 usage_page가 0으로 내려오는 환경은 Interface 1 폴백
-    (up == PULSAR_USAGE_PAGE && u == PULSAR_USAGE) || (up == 0 && info.interface_number() == 1)
+    (usage_page == PULSAR_USAGE_PAGE && usage == PULSAR_USAGE)
+        || (usage_page == 0 && interface_number == 1)
 }
 
 fn calc_checksum(payload_without_checksum: &[u8]) -> u8 {
@@ -219,6 +231,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn matches_pulsar_candidate_interfaces() {
+        assert!(is_pulsar_candidate_interface(PULSAR_VID, 0xFF02, 0x02, 1));
+        assert!(is_pulsar_candidate_interface(PULSAR_VID, 0x0000, 0x00, 1));
+        assert!(!is_pulsar_candidate_interface(PULSAR_VID, 0x0001, 0x02, 0));
+        assert!(!is_pulsar_candidate_interface(PULSAR_VID, 0xFF04, 0x02, 1));
+        assert!(!is_pulsar_candidate_interface(0x046D, 0xFF02, 0x02, 1));
+    }
+
+    #[test]
     fn builds_valid_17byte_battery_request() {
         let pkt = build_battery_request();
         assert_eq!(pkt[0], 0x08);
@@ -265,6 +286,9 @@ mod tests {
         let mut mgr = PulsarManager::new();
         mgr.scan(&api);
         let batteries = mgr.read_all();
-        println!("PulsarManager 조회 결과 ({}대): {batteries:?}", batteries.len());
+        println!(
+            "PulsarManager 조회 결과 ({}대): {batteries:?}",
+            batteries.len()
+        );
     }
 }

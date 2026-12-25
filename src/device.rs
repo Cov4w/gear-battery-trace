@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 
 use hidapi::{DeviceInfo, HidApi, HidError};
 
+pub const LOGITECH_VID: u16 = 0x046D;
+pub const RAZER_VID: u16 = 0x1532;
+pub const PULSAR_VID: u16 = 0x3710;
+
 /// Windows에서 콘솔 창 깜빡임 없이 백그라운드 명령(`reg`, `powershell` 등)을 실행하기 위한 헬퍼
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn hidden_command(program: &str) -> Command {
@@ -32,6 +36,18 @@ pub struct DeviceBattery {
     pub is_charging: bool,
     /// 방전 속도 기반 예상 남은 사용 시간(분). 충전 중이거나 샘플이 부족하면 None
     pub estimated_remaining_mins: Option<u32>,
+}
+
+impl DeviceBattery {
+    pub fn new(id: Arc<str>, name: Arc<str>, percentage: u8, is_charging: bool) -> Self {
+        Self {
+            id,
+            name,
+            percentage,
+            is_charging,
+            estimated_remaining_mins: None,
+        }
+    }
 }
 
 /// 최소 방전 변화량(%) 및 경과 시간(초) 이상 누적되었을 때만 잔여 시간 추정
@@ -187,6 +203,19 @@ impl BatteryCache {
             (self.last_battery, true)
         } else {
             (None, false)
+        }
+    }
+
+    /// 조회 결과를 캐시에 반영하고 (표시할 값, 기기 유지 여부)를 반환
+    pub fn apply_result<E>(
+        &mut self,
+        result: Result<(u8, bool), E>,
+        is_fatal: impl Fn(&E) -> bool,
+    ) -> (Option<(u8, bool)>, bool) {
+        match result {
+            Ok(reading) => (Some(self.record_success(reading)), true),
+            Err(err) if is_fatal(&err) => (None, false),
+            Err(_) => self.record_transient_failure(),
         }
     }
 }
