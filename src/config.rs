@@ -18,6 +18,12 @@ pub struct AppConfig {
     pub low_battery_threshold: u8,
     /// 충전 중 100% 완충 도달 시 OS 알림 1회 발송 여부 (기본 true)
     pub notify_full_charge: bool,
+    /// 카드 상단 닫기(×) 버튼 클릭 시 종료 대신 트레이로 최소화 여부 (기본 false)
+    pub close_to_tray: bool,
+    /// 컴팩트 가로형 위젯 모드 사용 여부 (true = 컴팩트, false = 기존 도넛 카드)
+    pub compact_ui: bool,
+    /// 마지막 창 물리 좌표 (화면 가장자리 스냅 위치 기억용)
+    pub window_pos: Option<(i32, i32)>,
     /// 사용자가 '추가 기기 탐색'에서 추적 대상으로 등록한 시스템/블루투스 기기 이름 목록
     pub tracked_system_devices: Vec<String>,
     /// 한 번이라도 연결되어 배터리가 조회된 기기 이름 기록 (색상 변경·기기 관리 목록용)
@@ -36,6 +42,9 @@ impl Default for AppConfig {
             low_memory_mode: false,
             low_battery_threshold: DEFAULT_LOW_BATTERY_THRESHOLD,
             notify_full_charge: true,
+            close_to_tray: false,
+            compact_ui: true,
+            window_pos: None,
             tracked_system_devices: Vec::new(),
             known_devices: Vec::new(),
             device_colors: HashMap::new(),
@@ -105,6 +114,33 @@ impl AppConfig {
         self.notify_full_charge = !self.notify_full_charge;
         self.save();
         self.notify_full_charge
+    }
+
+    pub fn toggle_close_to_tray(&mut self) -> bool {
+        self.close_to_tray = !self.close_to_tray;
+        self.save();
+        self.close_to_tray
+    }
+
+    pub fn toggle_compact_ui(&mut self) -> bool {
+        self.compact_ui = !self.compact_ui;
+        self.save();
+        self.compact_ui
+    }
+
+    pub fn set_window_pos(&mut self, pos: Option<(i32, i32)>) {
+        if self.window_pos != pos {
+            self.window_pos = pos;
+            self.save();
+        }
+    }
+
+    /// 팝업 프로세스 등 별도 프로세스에서 설정을 수정할 때 디스크 최신본을 먼저 반영해 덮어쓰기 방지
+    pub fn reload_and_save(&mut self, mutate: impl FnOnce(&mut AppConfig)) {
+        let mut fresh = Self::load();
+        mutate(&mut fresh);
+        fresh.save();
+        *self = fresh;
     }
 
     pub fn add_system_device(&mut self, name: String) -> bool {
@@ -211,6 +247,23 @@ impl AppConfig {
                         cfg.notify_full_charge = b;
                     }
                 }
+                "close_to_tray" => {
+                    if let Ok(b) = v.trim().parse::<bool>() {
+                        cfg.close_to_tray = b;
+                    }
+                }
+                "compact_ui" => {
+                    if let Ok(b) = v.trim().parse::<bool>() {
+                        cfg.compact_ui = b;
+                    }
+                }
+                "window_pos" => {
+                    if let Some((xs, ys)) = v.trim().split_once(',')
+                        && let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>())
+                    {
+                        cfg.window_pos = Some((x, y));
+                    }
+                }
                 "tracked_device" => {
                     push_unique(&mut cfg.tracked_system_devices, v);
                 }
@@ -248,9 +301,16 @@ impl AppConfig {
 
     fn serialize(&self) -> String {
         let mut out = format!(
-            "low_memory_mode={}\nlow_battery_threshold={}\nnotify_full_charge={}\n",
-            self.low_memory_mode, self.low_battery_threshold, self.notify_full_charge
+            "low_memory_mode={}\nlow_battery_threshold={}\nnotify_full_charge={}\nclose_to_tray={}\ncompact_ui={}\n",
+            self.low_memory_mode,
+            self.low_battery_threshold,
+            self.notify_full_charge,
+            self.close_to_tray,
+            self.compact_ui
         );
+        if let Some((x, y)) = self.window_pos {
+            let _ = writeln!(out, "window_pos={x},{y}");
+        }
         write_clean_list(&mut out, "tracked_device", &self.tracked_system_devices);
         write_clean_list(&mut out, "known_device", &self.known_devices);
         write_clean_list(&mut out, "hidden_device", &self.hidden_devices);
@@ -317,7 +377,8 @@ fn serialize_battery_state(devices: &[DeviceBattery]) -> String {
             .estimated_remaining_mins
             .map(|m| m.to_string())
             .unwrap_or_default();
-        let _ = writeln!(out, "{id}\t{}\t{charging}\t{eta}\t{name}", d.percentage);
+        let dpi = d.dpi.map(|v| v.to_string()).unwrap_or_default();
+        let _ = writeln!(out, "{id}\t{}\t{charging}\t{eta}\t{dpi}\t{name}", d.percentage);
     }
     out
 }
@@ -325,23 +386,28 @@ fn serialize_battery_state(devices: &[DeviceBattery]) -> String {
 fn parse_battery_state(content: &str) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     for line in content.lines() {
-        let parts: Vec<&str> = line.splitn(5, '\t').collect();
-        let (id, pct, chg, eta, name) = match parts.as_slice() {
-            [id, pct, chg, eta, name] => (*id, *pct, *chg, eta.parse::<u32>().ok(), *name),
-            [id, pct, chg, name] => (*id, *pct, *chg, None, *name),
+        let parts: Vec<&str> = line.splitn(6, '\t').collect();
+        let (id, pct, chg, eta, dpi, name) = match parts.as_slice() {
+            [id, pct, chg, eta, dpi, name] => (
+                *id,
+                *pct,
+                *chg,
+                eta.parse::<u32>().ok(),
+                dpi.parse::<u16>().ok(),
+                *name,
+            ),
+            [id, pct, chg, eta, name] => (*id, *pct, *chg, eta.parse::<u32>().ok(), None, *name),
+            [id, pct, chg, name] => (*id, *pct, *chg, None, None, *name),
             _ => continue,
         };
         let Ok(percentage) = pct.parse::<u8>() else {
             continue;
         };
         let is_charging = chg == "1";
-        out.push(DeviceBattery {
-            id: Arc::from(id),
-            name: Arc::from(name),
-            percentage: percentage.min(100),
-            is_charging,
-            estimated_remaining_mins: eta,
-        });
+        let mut dev = DeviceBattery::new(Arc::from(id), Arc::from(name), percentage.min(100), is_charging);
+        dev.estimated_remaining_mins = eta;
+        dev.dpi = dpi;
+        out.push(dev);
     }
     out
 }
@@ -400,6 +466,9 @@ mod tests {
             low_memory_mode: true,
             low_battery_threshold: 15,
             notify_full_charge: false,
+            close_to_tray: true,
+            compact_ui: false,
+            window_pos: Some((120, -40)),
             tracked_system_devices: vec!["MAJOR IV".to_string(), "AirPods".to_string()],
             known_devices: vec![
                 "Razer DeathAdder V3 HyperSpeed".to_string(),
@@ -428,6 +497,7 @@ mod tests {
                 percentage: 82,
                 is_charging: false,
                 estimated_remaining_mins: Some(720),
+                dpi: Some(800),
             },
             DeviceBattery {
                 id: Arc::from("path#02"),
@@ -435,6 +505,7 @@ mod tests {
                 percentage: 45,
                 is_charging: true,
                 estimated_remaining_mins: None,
+                dpi: None,
             },
         ];
         let raw = serialize_battery_state(&devices);
@@ -458,6 +529,7 @@ mod tests {
             percentage: 120,
             is_charging: false,
             estimated_remaining_mins: Some(90),
+            dpi: None,
         }];
         let parsed = parse_battery_state(&serialize_battery_state(&devices));
         assert_eq!(parsed.len(), 1);

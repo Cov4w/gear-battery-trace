@@ -5,6 +5,9 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "windows", test))]
 const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(any(target_os = "windows", test))]
+const STARTUP_APPROVED_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+#[cfg(any(target_os = "windows", test))]
 const RUN_VALUE_NAME: &str = "GearBatteryTrace";
 
 #[cfg(any(target_os = "macos", test))]
@@ -30,10 +33,37 @@ pub fn menu_label() -> Option<&'static str> {
 pub fn is_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        crate::device::hidden_command("reg")
+        let Ok(out) = crate::device::hidden_command("reg")
             .args(["query", RUN_REG_KEY, "/v", RUN_VALUE_NAME])
             .output()
-            .is_ok_and(|out| out.status.success())
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let Some(registered) = parse_reg_sz_value(&stdout, RUN_VALUE_NAME) else {
+            return false;
+        };
+        if let Ok(exe) = std::env::current_exe()
+            && !paths_match_windows(&registered, &exe)
+        {
+            return false;
+        }
+
+        // Windows 10/11 설정 > 시작프로그램에서 비활성화한 경우 StartupApproved\Run에 기록됨
+        if let Ok(approved) = crate::device::hidden_command("reg")
+            .args(["query", STARTUP_APPROVED_KEY, "/v", RUN_VALUE_NAME])
+            .output()
+            && approved.status.success()
+        {
+            let approved_out = String::from_utf8_lossy(&approved.stdout);
+            if let Some(enabled) = parse_startup_approved_enabled(&approved_out, RUN_VALUE_NAME) {
+                return enabled;
+            }
+        }
+        true
     }
     #[cfg(target_os = "macos")]
     {
@@ -61,7 +91,7 @@ fn apply_enabled(enable: bool) -> bool {
             return false;
         };
         let quoted = format_registry_command(&exe);
-        crate::device::hidden_command("reg")
+        let added = crate::device::hidden_command("reg")
             .args([
                 "add",
                 RUN_REG_KEY,
@@ -74,12 +104,23 @@ fn apply_enabled(enable: bool) -> bool {
                 "/f",
             ])
             .output()
-            .is_ok_and(|out| out.status.success())
+            .is_ok_and(|out| out.status.success());
+        if added {
+            // Windows 설정에서 이전에 꺼둔 StartupApproved 비활성 플래그 제거
+            let _ = crate::device::hidden_command("reg")
+                .args(["delete", STARTUP_APPROVED_KEY, "/v", RUN_VALUE_NAME, "/f"])
+                .output();
+        }
+        added
     } else {
-        crate::device::hidden_command("reg")
+        let deleted = crate::device::hidden_command("reg")
             .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
             .output()
-            .is_ok_and(|out| out.status.success())
+            .is_ok_and(|out| out.status.success());
+        let _ = crate::device::hidden_command("reg")
+            .args(["delete", STARTUP_APPROVED_KEY, "/v", RUN_VALUE_NAME, "/f"])
+            .output();
+        deleted || !is_enabled()
     }
 }
 
@@ -172,6 +213,53 @@ fn format_registry_command(exe_path: &Path) -> String {
     format!("\"{}\"", exe_path.display())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn parse_reg_sz_value(stdout: &str, value_name: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(value_name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(data) = rest.strip_prefix("REG_SZ") else {
+            continue;
+        };
+        let val = data.trim();
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn paths_match_windows(registered_cmd: &str, exe_path: &Path) -> bool {
+    let cleaned = registered_cmd.trim().trim_matches('"');
+    cleaned.eq_ignore_ascii_case(&exe_path.display().to_string())
+}
+
+/// Windows `StartupApproved\Run` REG_BINARY 첫 바이트가 0x02/0x06(짝수)이면 활성, 0x03/0x07(홀수)이면 비활성
+#[cfg(any(target_os = "windows", test))]
+fn parse_startup_approved_enabled(stdout: &str, value_name: &str) -> Option<bool> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(value_name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(hex) = rest.strip_prefix("REG_BINARY") else {
+            continue;
+        };
+        let hex = hex.trim();
+        if hex.len() >= 2
+            && let Ok(first_byte) = u8::from_str_radix(&hex[..2], 16)
+        {
+            return Some((first_byte & 0x01) == 0);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +273,32 @@ mod tests {
         );
         assert_eq!(RUN_VALUE_NAME, "GearBatteryTrace");
         assert!(RUN_REG_KEY.ends_with(r"\Run"));
+        assert!(STARTUP_APPROVED_KEY.ends_with(r"\StartupApproved\Run"));
+    }
+
+    #[test]
+    fn parses_windows_run_path_and_startup_approved_flag() {
+        let reg_out = "\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\n    GearBatteryTrace    REG_SZ    \"C:\\Apps\\gear-battery-trace.exe\"\n";
+        let parsed = parse_reg_sz_value(reg_out, RUN_VALUE_NAME).unwrap();
+        assert!(paths_match_windows(
+            &parsed,
+            Path::new(r"c:\apps\gear-battery-trace.exe")
+        ));
+        assert!(!paths_match_windows(
+            &parsed,
+            Path::new(r"C:\Other\gear-battery-trace.exe")
+        ));
+
+        let disabled = "    GearBatteryTrace    REG_BINARY    030000001234567800000000\n";
+        let enabled = "    GearBatteryTrace    REG_BINARY    020000000000000000000000\n";
+        assert_eq!(
+            parse_startup_approved_enabled(disabled, RUN_VALUE_NAME),
+            Some(false)
+        );
+        assert_eq!(
+            parse_startup_approved_enabled(enabled, RUN_VALUE_NAME),
+            Some(true)
+        );
     }
 
     #[test]

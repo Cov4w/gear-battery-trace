@@ -4,14 +4,19 @@ use eframe::egui;
 
 use crate::color_picker::{ColorEditorState, ColorPickerAction, draw_color_editor_panel};
 use crate::config::{display_name_for, filter_visible_devices};
-use crate::device::DeviceBattery;
+use crate::device::{DPI_PRESETS, DeviceBattery, MAX_DPI, MIN_DPI};
 use crate::gauge;
 use crate::system_bt::{DiscoveredDevice, DiscoveryStatus};
 
 const MAX_COLUMNS: usize = 3;
 const GAUGE_CELL_SIZE: f32 = 228.0;
+const COMPACT_WIDTH: f32 = 232.0;
+const COMPACT_ROW_HEIGHT: f32 = 56.0;
 const WINDOW_PADDING: f32 = 16.0;
 const TOP_CONTROLS_OFFSET: f32 = 14.0;
+const QUIT_DIALOG_MIN_SIZE: egui::Vec2 = egui::vec2(224.0, 136.0);
+const EDGE_SNAP_THRESHOLD_DP: f32 = 24.0;
+const EDGE_SNAP_MARGIN_DP: f32 = 10.0;
 pub const DISCOVERY_WINDOW_SIZE: egui::Vec2 = egui::vec2(360.0, 340.0);
 pub const MANAGE_WINDOW_SIZE: egui::Vec2 = egui::vec2(390.0, 350.0);
 
@@ -108,6 +113,127 @@ pub struct CardRenderContext<'a> {
     pub device_colors: &'a HashMap<String, [u8; 3]>,
     pub device_aliases: &'a HashMap<String, String>,
     pub hidden_devices: &'a [String],
+    pub compact_ui: bool,
+    pub close_to_tray: bool,
+}
+
+/// 화면 가장자리 자석 스냅 및 마지막 위치 복원 상태
+#[derive(Debug, Default)]
+pub struct WindowSnapState {
+    restored: bool,
+    last_pos: Option<(i32, i32)>,
+    pending_snap: bool,
+}
+
+/// 물리 좌표 기준 화면 가장자리 자석 스냅 계산 (멀티 모니터·혼합 DPI 지원)
+pub fn snap_to_monitor_edges(
+    win_pos: (i32, i32),
+    win_size: (u32, u32),
+    mon_pos: (i32, i32),
+    mon_size: (u32, u32),
+    threshold: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let (mut x, mut y) = win_pos;
+    let w = win_size.0 as i32;
+    let h = win_size.1 as i32;
+    let left_edge = mon_pos.0 + margin;
+    let right_edge = mon_pos.0 + mon_size.0 as i32 - margin - w;
+    let top_edge = mon_pos.1 + margin;
+    let bottom_edge = mon_pos.1 + mon_size.1 as i32 - margin - h;
+
+    if (x - left_edge).abs() <= threshold {
+        x = left_edge;
+    } else if (x - right_edge).abs() <= threshold {
+        x = right_edge;
+    }
+
+    if (y - top_edge).abs() <= threshold {
+        y = top_edge;
+    } else if (y - bottom_edge).abs() <= threshold {
+        y = bottom_edge;
+    }
+
+    (x, y)
+}
+
+/// `eframe::Frame::winit_window()`로 저장된 위치 복원 및 드래그 종료 시 가장자리 자석 스냅 수행
+/// 위치가 확정·변경되면 저장할 새 물리 좌표를 반환
+pub fn sync_window_snap(
+    ui: &egui::Ui,
+    frame: &eframe::Frame,
+    snap: &mut WindowSnapState,
+    saved_pos: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let win = frame.winit_window()?;
+
+    // 1. 최초 1회: 저장된 물리 좌표가 현재 연결된 모니터 영역 안에 있을 때만 복원
+    if !snap.restored {
+        snap.restored = true;
+        if let Some((sx, sy)) = saved_pos {
+            let valid = win.available_monitors().any(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                sx >= mp.x - 64
+                    && sx < mp.x + ms.width as i32
+                    && sy >= mp.y - 64
+                    && sy < mp.y + ms.height as i32
+            });
+            if valid {
+                win.set_outer_position(winit::dpi::PhysicalPosition::new(sx, sy));
+                snap.last_pos = Some((sx, sy));
+                return None;
+            }
+        }
+    }
+
+    let Ok(cur) = win.outer_position() else {
+        return None;
+    };
+    let cur_pos = (cur.x, cur.y);
+
+    if snap.last_pos.is_none() {
+        snap.last_pos = Some(cur_pos);
+        return None;
+    }
+
+    if Some(cur_pos) != snap.last_pos {
+        snap.last_pos = Some(cur_pos);
+        snap.pending_snap = true;
+        return None;
+    }
+
+    // 드래그 완료(포인터 비눌림 + 위치 안정화) 시 가장자리 자석 스냅 적용
+    let pointer_down = ui.input(|i| i.pointer.any_down());
+    if snap.pending_snap && !pointer_down {
+        snap.pending_snap = false;
+        let final_pos = if let Some(mon) = win.current_monitor() {
+            let mp = mon.position();
+            let ms = mon.size();
+            let ws = win.outer_size();
+            let scale = win.scale_factor() as f32;
+            let threshold = (EDGE_SNAP_THRESHOLD_DP * scale).round() as i32;
+            let margin = (EDGE_SNAP_MARGIN_DP * scale).round() as i32;
+            let snapped = snap_to_monitor_edges(
+                cur_pos,
+                (ws.width, ws.height),
+                (mp.x, mp.y),
+                (ms.width, ms.height),
+                threshold,
+                margin,
+            );
+            if snapped != cur_pos {
+                win.set_outer_position(winit::dpi::PhysicalPosition::new(snapped.0, snapped.1));
+                snap.last_pos = Some(snapped);
+            }
+            snapped
+        } else {
+            cur_pos
+        };
+        return Some(final_pos);
+    }
+
+    None
 }
 
 /// 연결된 기기 + 이전에 연결했던 기기 + 추가 목록을 중복 없이 정렬·수집하는 공용 헬퍼
@@ -141,6 +267,8 @@ pub struct ManageState {
     pub open: bool,
     pub editing_device: Option<String>,
     pub draft_alias: String,
+    pub dpi_target: Option<(String, String)>, // (device_id, display_name)
+    pub draft_dpi: String,
 }
 
 /// 상주 모드(`ResidentApp`)와 팝업 프로세스(`PopupApp`)가 공용으로 사용하는 카드 UI 상태
@@ -173,6 +301,8 @@ impl CardViewState {
         self.manage.open = false;
         self.manage.editing_device = None;
         self.manage.draft_alias.clear();
+        self.manage.dpi_target = None;
+        self.manage.draft_dpi.clear();
     }
 
     pub fn open_discovery(&mut self, devices: Vec<DiscoveredDevice>) {
@@ -206,6 +336,9 @@ impl CardViewState {
             if self.manage.editing_device.is_some() {
                 self.manage.editing_device = None;
                 self.manage.draft_alias.clear();
+            } else if self.manage.dpi_target.is_some() {
+                self.manage.dpi_target = None;
+                self.manage.draft_dpi.clear();
             } else {
                 self.manage.open = false;
             }
@@ -225,16 +358,28 @@ impl CardViewState {
         }
     }
 
-    pub fn sync_window_size(&mut self, ctx: &egui::Context, visible_device_count: usize) {
-        let target_size = if self.manage.open {
+    pub fn sync_window_size(
+        &mut self,
+        ctx: &egui::Context,
+        visible_device_count: usize,
+        compact_ui: bool,
+    ) {
+        let mut target_size = if self.manage.open {
             MANAGE_WINDOW_SIZE
         } else if self.color_editor.open {
             self.color_editor.window_size()
         } else if self.discovery.open {
             DISCOVERY_WINDOW_SIZE
         } else {
-            compute_window_size(visible_device_count)
+            compute_window_size_for(visible_device_count, compact_ui)
         };
+        // 컴팩트 모드(높이 ~84px)에서도 196×112 종료 확인 다이얼로그가 잘리지 않도록 최소 크기 보장
+        if self.confirm_quit {
+            target_size = egui::vec2(
+                target_size.x.max(QUIT_DIALOG_MIN_SIZE.x),
+                target_size.y.max(QUIT_DIALOG_MIN_SIZE.y),
+            );
+        }
         if target_size != self.last_window_size {
             self.last_window_size = target_size;
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
@@ -279,6 +424,9 @@ impl CardViewState {
                 if show_controls {
                     let (btn_action, hovered) = draw_top_window_controls(ui, card_rect);
                     match btn_action {
+                        WindowAction::QuitApp if ctx.close_to_tray => {
+                            action = WindowAction::MinimizeToTray;
+                        }
                         WindowAction::QuitApp => self.confirm_quit = true,
                         other => action = other,
                     }
@@ -342,6 +490,25 @@ impl CardViewState {
                             egui::Label::new("All connected devices are hidden.").selectable(false),
                         );
                     });
+                } else if ctx.compact_ui {
+                    ui.add_space(TOP_CONTROLS_OFFSET + 2.0);
+                    let row_w = (card_rect.width() - 16.0).max(180.0);
+                    ui.vertical_centered(|ui| {
+                        for dev in &visible_devices {
+                            let custom_color = ctx.device_colors.get(dev.name.as_ref()).copied();
+                            let display_name = display_name_for(&dev.name, ctx.device_aliases);
+                            gauge::draw_compact_row(
+                                ui,
+                                display_name,
+                                dev.percentage,
+                                dev.is_charging,
+                                custom_color,
+                                dev.estimated_remaining_mins,
+                                row_w,
+                            );
+                            ui.add_space(4.0);
+                        }
+                    });
                 } else {
                     ui.add_space(TOP_CONTROLS_OFFSET);
                     ui.vertical_centered(|ui| {
@@ -386,6 +553,7 @@ pub enum WindowAction {
     ClearDeviceColor(String),
     SetDeviceAlias { name: String, alias: String },
     SetDeviceHidden { name: String, hidden: bool },
+    SetDeviceDpi { device_id: String, dpi: u16 },
 }
 
 pub fn compute_window_size(device_count: usize) -> egui::Vec2 {
@@ -395,6 +563,17 @@ pub fn compute_window_size(device_count: usize) -> egui::Vec2 {
     egui::vec2(
         cols as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING,
         rows as f32 * GAUGE_CELL_SIZE + WINDOW_PADDING + TOP_CONTROLS_OFFSET,
+    )
+}
+
+pub fn compute_window_size_for(device_count: usize, compact_ui: bool) -> egui::Vec2 {
+    if !compact_ui {
+        return compute_window_size(device_count);
+    }
+    let count = device_count.max(1);
+    egui::vec2(
+        COMPACT_WIDTH,
+        count as f32 * COMPACT_ROW_HEIGHT + WINDOW_PADDING + TOP_CONTROLS_OFFSET,
     )
 }
 
@@ -576,6 +755,14 @@ fn draw_manage_panel(
     if let Some(target_name) = manage.editing_device.clone() {
         return draw_alias_editor(ui, &target_name, manage);
     }
+    if let Some((device_id, display_name)) = manage.dpi_target.clone() {
+        let current_dpi = ctx
+            .devices
+            .iter()
+            .find(|d| d.id.as_ref() == device_id)
+            .and_then(|d| d.dpi);
+        return draw_dpi_editor(ui, &device_id, &display_name, current_dpi, manage);
+    }
 
     let mut action = WindowAction::None;
     let names = collect_device_names(
@@ -633,6 +820,8 @@ fn draw_manage_panel(
             for raw_name in &names {
                 let alias = ctx.device_aliases.get(raw_name).map(String::as_str);
                 let is_hidden = ctx.hidden_devices.iter().any(|h| h == raw_name);
+                let live_dev = ctx.devices.iter().find(|d| d.name.as_ref() == raw_name);
+                let live_dpi = live_dev.and_then(|d| d.dpi);
                 let row_width = (ui.available_width() - 16.0).max(200.0);
 
                 ui.horizontal(|ui| {
@@ -654,12 +843,15 @@ fn draw_manage_panel(
                         primary_color,
                     );
 
-                    let subtitle = match (alias.is_some(), is_hidden) {
+                    let mut subtitle = match (alias.is_some(), is_hidden) {
                         (true, true) => format!("{raw_name} · Hidden"),
                         (true, false) => raw_name.clone(),
                         (false, true) => "Hidden".to_string(),
                         (false, false) => "Visible".to_string(),
                     };
+                    if let Some(dpi) = live_dpi {
+                        subtitle.push_str(&format!(" · {dpi} DPI"));
+                    }
                     painter.text(
                         egui::pos2(rect.left() + 12.0, rect.top() + 33.0),
                         egui::Align2::LEFT_CENTER,
@@ -668,9 +860,10 @@ fn draw_manage_panel(
                         TEXT_MUTED,
                     );
 
-                    // 우측 Rename / Hide(Show) 버튼 배치
+                    // 우측 DPI / Rename / Hide(Show) 버튼 배치
+                    let btn_width = if live_dpi.is_some() { 176.0 } else { 130.0 };
                     let btn_area = egui::Rect::from_min_max(
-                        egui::pos2(rect.right() - 130.0, rect.top()),
+                        egui::pos2(rect.right() - btn_width, rect.top()),
                         egui::pos2(rect.right() - 8.0, rect.bottom()),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(btn_area), |ui| {
@@ -685,6 +878,13 @@ fn draw_manage_panel(
                             if ui.add(dark_button("Rename", 11.0)).clicked() {
                                 manage.editing_device = Some(raw_name.clone());
                                 manage.draft_alias = alias.unwrap_or(raw_name.as_str()).to_string();
+                            }
+                            if let (Some(dev), Some(dpi)) = (live_dev, live_dpi)
+                                && ui.add(dark_button("DPI", 11.0)).clicked()
+                            {
+                                manage.dpi_target =
+                                    Some((dev.id.to_string(), primary_text.to_string()));
+                                manage.draft_dpi = dpi.to_string();
                             }
                         });
                     });
@@ -749,16 +949,7 @@ fn draw_alias_editor(
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        let save_btn = egui::Button::new(
-            egui::RichText::new("Save")
-                .size(12.0)
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .fill(egui::Color32::from_rgb(46, 160, 67))
-        .corner_radius(6.0);
-
-        if ui.add_sized([74.0, 28.0], save_btn).clicked() || submit {
+        if ui.add_sized([74.0, 28.0], primary_button("Save", 12.0)).clicked() || submit {
             action = WindowAction::SetDeviceAlias {
                 name: raw_name.to_string(),
                 alias: manage.draft_alias.trim().to_string(),
@@ -781,6 +972,98 @@ fn draw_alias_editor(
     });
 
     action
+}
+
+fn draw_dpi_editor(
+    ui: &mut egui::Ui,
+    device_id: &str,
+    display_name: &str,
+    current_dpi: Option<u16>,
+    manage: &mut ManageState,
+) -> WindowAction {
+    let mut action = WindowAction::None;
+
+    ui.add_space(24.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Mouse DPI")
+                .size(15.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if ui.add(dark_button("Back", 11.5)).clicked() {
+                manage.dpi_target = None;
+                manage.draft_dpi.clear();
+            }
+        });
+    });
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let cur_text = current_dpi
+            .map(|d| format!("{display_name} · Current: {d} DPI"))
+            .unwrap_or_else(|| display_name.to_string());
+        ui.label(egui::RichText::new(cur_text).size(11.5).color(TEXT_MUTED));
+    });
+
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(8.0);
+        for &preset in DPI_PRESETS {
+            if ui
+                .add_sized([54.0, 28.0], dark_button(&preset.to_string(), 11.5))
+                .clicked()
+            {
+                manage.draft_dpi = preset.to_string();
+                action = WindowAction::SetDeviceDpi {
+                    device_id: device_id.to_string(),
+                    dpi: preset,
+                };
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+    let mut submit = false;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let edit_resp = ui.add_sized(
+            [120.0, 28.0],
+            egui::TextEdit::singleline(&mut manage.draft_dpi)
+                .hint_text("100 - 25600")
+                .char_limit(5),
+        );
+        if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+        if (ui.add_sized([74.0, 28.0], primary_button("Apply", 12.0)).clicked() || submit)
+            && let Ok(parsed) = manage.draft_dpi.trim().parse::<u16>()
+        {
+            let clamped = parsed.clamp(MIN_DPI, MAX_DPI);
+            manage.draft_dpi = clamped.to_string();
+            action = WindowAction::SetDeviceDpi {
+                device_id: device_id.to_string(),
+                dpi: clamped,
+            };
+        }
+    });
+
+    action
+}
+
+fn primary_button(label: &str, font_size: f32) -> egui::Button<'_> {
+    egui::Button::new(
+        egui::RichText::new(label)
+            .size(font_size)
+            .strong()
+            .color(egui::Color32::WHITE),
+    )
+    .fill(egui::Color32::from_rgb(46, 160, 67))
+    .corner_radius(6.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1150,6 +1433,36 @@ mod tests {
                 3.0 * GAUGE_CELL_SIZE + WINDOW_PADDING,
                 2.0 * GAUGE_CELL_SIZE + WINDOW_PADDING + TOP_CONTROLS_OFFSET
             )
+        );
+        // 컴팩트 위젯 면적이 기존 1대 도넛 카드 대비 ~1/3 수준인지 검증
+        let compact_1 = compute_window_size_for(1, true);
+        let full_1 = compute_window_size_for(1, false);
+        assert!(compact_1.x * compact_1.y < (full_1.x * full_1.y) * 0.4);
+    }
+
+    #[test]
+    fn snaps_window_to_monitor_edges_including_secondary_monitor() {
+        // 좌측 상단 모서리 근접 → 여백 10px로 스냅
+        assert_eq!(
+            snap_to_monitor_edges((24, 28), (232, 86), (0, 0), (1920, 1080), 24, 10),
+            (10, 10)
+        );
+        // 우측 하단 모서리 근접 (보조 모니터 origin = (1920, 0))
+        assert_eq!(
+            snap_to_monitor_edges(
+                (1920 + 1920 - 232 - 20, 1080 - 86 - 25),
+                (232, 86),
+                (1920, 0),
+                (1920, 1080),
+                24,
+                10
+            ),
+            (1920 + 1920 - 232 - 10, 1080 - 86 - 10)
+        );
+        // 중앙 영역은 스냅 없이 유지
+        assert_eq!(
+            snap_to_monitor_edges((600, 400), (232, 86), (0, 0), (1920, 1080), 24, 10),
+            (600, 400)
         );
     }
 }

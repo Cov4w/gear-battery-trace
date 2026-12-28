@@ -27,6 +27,17 @@ pub fn hidden_command(program: &str) -> Command {
     }
 }
 
+pub const MIN_DPI: u16 = 100;
+pub const MAX_DPI: u16 = 25_600;
+pub const DPI_PRESETS: &[u16] = &[400, 800, 1200, 1600, 2400, 3200];
+
+/// UI/팝업에서 폴러로 전달하는 마우스 DPI 변경 요청
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DpiCommand {
+    pub device_id: String,
+    pub dpi: u16,
+}
+
 /// 앱 전역(poller, UI, tray, notifier, config)에서 공용으로 사용하는 기기 배터리 정보
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceBattery {
@@ -36,6 +47,8 @@ pub struct DeviceBattery {
     pub is_charging: bool,
     /// 방전 속도 기반 예상 남은 사용 시간(분). 충전 중이거나 샘플이 부족하면 None
     pub estimated_remaining_mins: Option<u32>,
+    /// 현재 마우스 DPI (지원 기기만 Some)
+    pub dpi: Option<u16>,
 }
 
 impl DeviceBattery {
@@ -46,6 +59,7 @@ impl DeviceBattery {
             percentage,
             is_charging,
             estimated_remaining_mins: None,
+            dpi: None,
         }
     }
 }
@@ -144,6 +158,9 @@ pub trait BatteryProvider: Send {
     fn scan(&mut self, api: &HidApi);
     fn read_all(&mut self) -> Vec<DeviceBattery>;
     fn device_count(&self) -> usize;
+    fn set_dpi(&mut self, _device_id: &str, _dpi: u16) -> bool {
+        false
+    }
 }
 
 /// macOS 공유 열기 설정이 적용된 HidApi 초기화 헬퍼

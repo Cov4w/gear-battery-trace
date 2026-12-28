@@ -17,13 +17,14 @@ use crate::color_picker::COLOR_LIST_WINDOW_SIZE;
 use crate::config::{
     AppConfig, filter_visible_devices, read_battery_state, state_file_path, write_battery_state,
 };
-use crate::device::DeviceBattery;
+use crate::device::{DeviceBattery, DpiCommand};
 use crate::poller::{PollerConfig, spawn_hid_poller};
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
     CardRenderContext, CardViewState, DISCOVERY_WINDOW_SIZE, MANAGE_WINDOW_SIZE, WindowAction,
-    card_clear_color, card_native_options, compute_window_size,
+    WindowSnapState, card_clear_color, card_native_options, compute_window_size_for,
+    sync_window_snap,
 };
 
 pub const POPUP_ARG: &str = "--popup";
@@ -32,6 +33,7 @@ pub const COLORS_ARG: &str = "--colors";
 pub const MANAGE_ARG: &str = "--manage";
 const POPUP_QUIT_SIGNAL: &str = "QUIT";
 const POPUP_RELOAD_SIGNAL: &str = "RELOAD_CONFIG";
+const POPUP_SET_DPI_PREFIX: &str = "SET_DPI\t";
 const POPUP_SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const POPUP_ACTION_DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -52,6 +54,7 @@ enum DaemonEvent {
     Tray(TrayAction),
     BatteriesUpdated(Vec<DeviceBattery>),
     ReloadConfig,
+    SetDeviceDpi(DpiCommand),
     PopupClosed { pid: u32, quit_app: bool },
 }
 
@@ -133,12 +136,19 @@ impl PopupManager {
                     let reader = BufReader::new(stdout);
                     let mut quit_app = false;
                     for line in reader.lines().map_while(Result::ok) {
-                        match line.trim() {
-                            POPUP_QUIT_SIGNAL => quit_app = true,
-                            POPUP_RELOAD_SIGNAL => {
-                                let _ = proxy.send_event(DaemonEvent::ReloadConfig);
-                            }
-                            _ => {}
+                        let trimmed = line.trim();
+                        if trimmed == POPUP_QUIT_SIGNAL {
+                            quit_app = true;
+                        } else if trimmed == POPUP_RELOAD_SIGNAL {
+                            let _ = proxy.send_event(DaemonEvent::ReloadConfig);
+                        } else if let Some(rest) = trimmed.strip_prefix(POPUP_SET_DPI_PREFIX)
+                            && let Some((device_id, dpi_str)) = rest.split_once('\t')
+                            && let Ok(dpi) = dpi_str.parse::<u16>()
+                        {
+                            let _ = proxy.send_event(DaemonEvent::SetDeviceDpi(DpiCommand {
+                                device_id: device_id.to_string(),
+                                dpi,
+                            }));
                         }
                     }
                     let _ = proxy.send_event(DaemonEvent::PopupClosed { pid, quit_app });
@@ -188,6 +198,7 @@ struct LowMemoryDaemon {
     notify_full_charge: Arc<AtomicBool>,
     tracked_system: Arc<Mutex<Vec<String>>>,
     shared_aliases: Arc<Mutex<HashMap<String, String>>>,
+    dpi_commands: Arc<Mutex<Vec<DpiCommand>>>,
     running: Arc<AtomicBool>,
     state_path: PathBuf,
     proxy: EventLoopProxy<DaemonEvent>,
@@ -251,6 +262,7 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 self.config.device_colors = fresh.device_colors;
                 self.config.device_aliases = fresh.device_aliases.clone();
                 self.config.hidden_devices = fresh.hidden_devices;
+                self.config.window_pos = fresh.window_pos;
                 if let Ok(mut tracked) = self.tracked_system.lock() {
                     *tracked = fresh.tracked_system_devices;
                 }
@@ -258,6 +270,11 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                     *aliases = fresh.device_aliases;
                 }
                 self.refresh_tray();
+            }
+            DaemonEvent::SetDeviceDpi(cmd) => {
+                if let Ok(mut q) = self.dpi_commands.lock() {
+                    q.push(cmd);
+                }
             }
             DaemonEvent::Tray(TrayAction::ToggleWindow) => {
                 self.popup
@@ -299,6 +316,18 @@ impl ApplicationHandler<DaemonEvent> for LowMemoryDaemon {
                 self.notify_full_charge.store(enabled, Ordering::Relaxed);
                 if let Some(ref tray) = self.tray {
                     tray.set_full_notify_checked(enabled);
+                }
+            }
+            DaemonEvent::Tray(TrayAction::ToggleCloseToTray) => {
+                let enabled = self.config.toggle_close_to_tray();
+                if let Some(ref tray) = self.tray {
+                    tray.set_close_to_tray_checked(enabled);
+                }
+            }
+            DaemonEvent::Tray(TrayAction::ToggleCompactUi) => {
+                let enabled = self.config.toggle_compact_ui();
+                if let Some(ref tray) = self.tray {
+                    tray.set_compact_ui_checked(enabled);
                 }
             }
             DaemonEvent::Tray(TrayAction::ToggleLowMemoryMode) => {
@@ -358,6 +387,7 @@ pub fn run_daemon(config: AppConfig) {
     let notify_full_charge = Arc::new(AtomicBool::new(config.notify_full_charge));
     let tracked_system = Arc::new(Mutex::new(config.tracked_system_devices.clone()));
     let shared_aliases = Arc::new(Mutex::new(config.device_aliases.clone()));
+    let dpi_commands = Arc::new(Mutex::new(Vec::new()));
     let running = Arc::new(AtomicBool::new(true));
     let state_path = state_file_path();
     write_battery_state(&state_path, &[]);
@@ -371,6 +401,7 @@ pub fn run_daemon(config: AppConfig) {
             notify_full_charge: Arc::clone(&notify_full_charge),
             tracked_system: Arc::clone(&tracked_system),
             device_aliases: Arc::clone(&shared_aliases),
+            dpi_commands: Arc::clone(&dpi_commands),
         },
         move || poller_running.load(Ordering::Relaxed),
         move |devices| {
@@ -385,6 +416,7 @@ pub fn run_daemon(config: AppConfig) {
         notify_full_charge,
         tracked_system,
         shared_aliases,
+        dpi_commands,
         running,
         state_path,
         proxy,
@@ -408,6 +440,7 @@ struct PopupApp {
     devices: Vec<DeviceBattery>,
     last_refresh: Instant,
     view: CardViewState,
+    snap: WindowSnapState,
 }
 
 impl PopupApp {
@@ -428,23 +461,32 @@ impl eframe::App for PopupApp {
         card_clear_color()
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.view.handle_escape(ui) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
 
-        // 팝업이 열려 있는 동안 1초마다 데몬이 기록한 상태 파일 동기화
+        if let Some(pos) = sync_window_snap(ui, frame, &mut self.snap, self.config.window_pos) {
+            self.config.reload_and_save(|c| c.window_pos = Some(pos));
+            Self::send_signal(POPUP_RELOAD_SIGNAL);
+        }
+
+        // 팝업이 열려 있는 동안 1초마다 데몬 상태 파일 및 트레이 설정 변경 동기화
         if self.last_refresh.elapsed() >= POPUP_SYNC_INTERVAL {
             self.last_refresh = Instant::now();
             let latest = read_battery_state(&self.state_path);
             if latest != self.devices {
                 self.devices = latest;
             }
+            let fresh_cfg = AppConfig::load();
+            self.config.compact_ui = fresh_cfg.compact_ui;
+            self.config.close_to_tray = fresh_cfg.close_to_tray;
         }
         let visible_count =
             filter_visible_devices(&self.devices, &self.config.hidden_devices).len();
-        self.view.sync_window_size(ui.ctx(), visible_count);
+        self.view
+            .sync_window_size(ui.ctx(), visible_count, self.config.compact_ui);
         ui.ctx().request_repaint_after(POPUP_SYNC_INTERVAL);
 
         let render_ctx = CardRenderContext {
@@ -453,6 +495,8 @@ impl eframe::App for PopupApp {
             device_colors: &self.config.device_colors,
             device_aliases: &self.config.device_aliases,
             hidden_devices: &self.config.hidden_devices,
+            compact_ui: self.config.compact_ui,
+            close_to_tray: self.config.close_to_tray,
         };
 
         match self.view.render(ui, &render_ctx) {
@@ -464,12 +508,16 @@ impl eframe::App for PopupApp {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
             WindowAction::AddTrackedDevice(name) => {
-                self.config.add_system_device(name);
+                self.config.reload_and_save(|c| {
+                    c.add_system_device(name);
+                });
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
                 self.refresh_discovery();
             }
             WindowAction::RemoveTrackedDevice(name) => {
-                self.config.remove_system_device(&name);
+                self.config.reload_and_save(|c| {
+                    c.remove_system_device(&name);
+                });
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
                 self.refresh_discovery();
             }
@@ -477,25 +525,37 @@ impl eframe::App for PopupApp {
                 self.refresh_discovery();
             }
             WindowAction::SetDeviceColor { name, rgb } => {
-                self.config.set_device_color(name, rgb);
+                self.config.reload_and_save(|c| {
+                    c.set_device_color(name, rgb);
+                });
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
             }
             WindowAction::ClearDeviceColor(name) => {
-                self.config.clear_device_color(&name);
+                let target = name.clone();
+                self.config.reload_and_save(|c| {
+                    c.clear_device_color(&name);
+                });
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
                 self.view.color_editor.select_device(
-                    name,
+                    target,
                     &self.devices,
                     &self.config.device_colors,
                 );
             }
             WindowAction::SetDeviceAlias { name, alias } => {
-                self.config.set_device_alias(name, alias);
+                self.config.reload_and_save(|c| {
+                    c.set_device_alias(name, alias);
+                });
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
             }
             WindowAction::SetDeviceHidden { name, hidden } => {
-                self.config.set_device_hidden(name, hidden);
+                self.config.reload_and_save(|c| {
+                    c.set_device_hidden(name, hidden);
+                });
                 Self::send_signal(POPUP_RELOAD_SIGNAL);
+            }
+            WindowAction::SetDeviceDpi { device_id, dpi } => {
+                Self::send_signal(&format!("{POPUP_SET_DPI_PREFIX}{device_id}\t{dpi}"));
             }
             WindowAction::None => {}
         }
@@ -511,7 +571,7 @@ pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Res
         PopupStartMode::Discovery => DISCOVERY_WINDOW_SIZE,
         PopupStartMode::Colors => COLOR_LIST_WINDOW_SIZE,
         PopupStartMode::Manage => MANAGE_WINDOW_SIZE,
-        PopupStartMode::Normal => compute_window_size(visible_count),
+        PopupStartMode::Normal => compute_window_size_for(visible_count, config.compact_ui),
     };
     let mut view = CardViewState::new(initial_size);
     match start_mode {
@@ -536,6 +596,7 @@ pub fn run_popup(state_path: PathBuf, start_mode: PopupStartMode) -> eframe::Res
                 devices: initial_devices,
                 last_refresh: Instant::now(),
                 view,
+                snap: WindowSnapState::default(),
             }))
         }),
     )

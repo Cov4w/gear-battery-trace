@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use hidapi::{HidApi, HidDevice, HidError};
 
 use crate::device::{
-    BatteryCache, BatteryProvider, DeviceBattery, LOGITECH_VID, product_name_or, retry_transient,
+    BatteryCache, BatteryProvider, DeviceBattery, LOGITECH_VID, MAX_DPI, MIN_DPI, product_name_or,
+    retry_transient,
 };
 
 // HID++ 2.0 Long Report 인터페이스 Usage Page / Usage
@@ -40,6 +41,9 @@ const FEATURE_DEVICE_NAME: u16 = 0x0005;
 const FEATURE_BATTERY_STATUS: u16 = 0x1000;
 const FEATURE_BATTERY_VOLTAGE: u16 = 0x1001;
 const FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
+const FEATURE_ADJUSTABLE_DPI: u16 = 0x2201;
+const FUNC_GET_SENSOR_DPI: u8 = 0x02;
+const FUNC_SET_SENSOR_DPI: u8 = 0x03;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
@@ -60,12 +64,16 @@ struct LogicalDevice {
     device_index: u8,
     name: Arc<str>,
     battery_protocol: BatteryProtocol,
+    dpi_feature: Option<u8>,
     cache: BatteryCache,
 }
 
 impl LogicalDevice {
-    fn to_battery(&self, percentage: u8, is_charging: bool) -> DeviceBattery {
-        DeviceBattery::new(self.id.clone(), self.name.clone(), percentage, is_charging)
+    fn to_battery(&self, percentage: u8, is_charging: bool, dpi: Option<u16>) -> DeviceBattery {
+        let mut dev =
+            DeviceBattery::new(self.id.clone(), self.name.clone(), percentage, is_charging);
+        dev.dpi = dpi;
+        dev
     }
 }
 
@@ -157,7 +165,10 @@ impl BatteryProvider for LogitechManager {
                 match read_device_battery_with_retry(&iface.hid, &dev) {
                     Ok(reading) => {
                         let (percentage, is_charging) = dev.cache.record_success(reading);
-                        results.push(dev.to_battery(percentage, is_charging));
+                        let dpi = dev
+                            .dpi_feature
+                            .and_then(|feat| read_sensor_dpi(&iface.hid, dev.device_index, feat));
+                        results.push(dev.to_battery(percentage, is_charging, dpi));
                         alive_devices.push(dev);
                     }
                     Err(HidppError::Io) => {
@@ -171,7 +182,7 @@ impl BatteryProvider for LogitechManager {
                         let (cached, keep_alive) = dev.cache.record_transient_failure();
                         if keep_alive {
                             if let Some((percentage, is_charging)) = cached {
-                                results.push(dev.to_battery(percentage, is_charging));
+                                results.push(dev.to_battery(percentage, is_charging, None));
                             }
                             alive_devices.push(dev);
                         }
@@ -195,6 +206,26 @@ impl BatteryProvider for LogitechManager {
 
     fn device_count(&self) -> usize {
         self.interfaces.values().map(|i| i.devices.len()).sum()
+    }
+
+    fn set_dpi(&mut self, device_id: &str, dpi: u16) -> bool {
+        let clamped = dpi.clamp(MIN_DPI, MAX_DPI);
+        let [hi, lo] = clamped.to_be_bytes();
+        for iface in self.interfaces.values() {
+            if let Some(dev) = iface.devices.iter().find(|d| d.id.as_ref() == device_id)
+                && let Some(feat) = dev.dpi_feature
+            {
+                return send_probe(
+                    &iface.hid,
+                    dev.device_index,
+                    feat,
+                    FUNC_SET_SENSOR_DPI,
+                    &[0x00, hi, lo],
+                )
+                .is_ok();
+            }
+        }
+        false
     }
 }
 
@@ -274,6 +305,9 @@ fn probe_slot(
     }
 
     let battery_protocol = detect_battery_protocol(hid, device_index)?;
+    let dpi_feature = find_feature_index(hid, device_index, FEATURE_ADJUSTABLE_DPI)
+        .ok()
+        .flatten();
     let name = read_device_name(hid, device_index)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| fallback_name.to_string());
@@ -283,8 +317,29 @@ fn probe_slot(
         device_index,
         name: Arc::from(name),
         battery_protocol,
+        dpi_feature,
         cache: BatteryCache::new(MAX_CONSECUTIVE_FAILURES),
     })
+}
+
+fn read_sensor_dpi(hid: &HidDevice, device_index: u8, feature_index: u8) -> Option<u16> {
+    let resp = send_probe(
+        hid,
+        device_index,
+        feature_index,
+        FUNC_GET_SENSOR_DPI,
+        &[0x00],
+    )
+    .ok()?;
+    parse_adjustable_dpi(&resp)
+}
+
+fn parse_adjustable_dpi(resp: &[u8]) -> Option<u16> {
+    if resp.len() < 7 {
+        return None;
+    }
+    let dpi = u16::from_be_bytes([resp[5], resp[6]]);
+    (MIN_DPI..=MAX_DPI).contains(&dpi).then_some(dpi)
 }
 
 fn detect_battery_protocol(hid: &HidDevice, device_index: u8) -> Option<BatteryProtocol> {
@@ -717,5 +772,18 @@ mod tests {
         assert!(is_logitech_hidpp_interface(0x046D, 0xFF43, 0x0202));
         assert!(!is_logitech_hidpp_interface(0x046D, 0xFF00, 0x0001));
         assert!(!is_logitech_hidpp_interface(0x1234, 0xFF00, 0x0002));
+    }
+
+    #[test]
+    fn parses_adjustable_dpi_response() {
+        let mut resp = [0u8; 20];
+        // 1600 DPI = 0x0640
+        resp[5] = 0x06;
+        resp[6] = 0x40;
+        assert_eq!(parse_adjustable_dpi(&resp), Some(1600));
+
+        resp[5] = 0x00;
+        resp[6] = 0x00;
+        assert_eq!(parse_adjustable_dpi(&resp), None);
     }
 }

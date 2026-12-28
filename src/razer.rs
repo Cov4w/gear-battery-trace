@@ -6,7 +6,8 @@ use std::time::Duration;
 use hidapi::{HidApi, HidDevice, HidError};
 
 use crate::device::{
-    BatteryCache, BatteryProvider, DeviceBattery, RAZER_VID, product_name_or, retry_transient,
+    BatteryCache, BatteryProvider, DeviceBattery, MAX_DPI, MIN_DPI, RAZER_VID, product_name_or,
+    retry_transient,
 };
 
 const RAZER_REPORT_LEN: usize = 90;
@@ -17,6 +18,10 @@ const STATUS_BUSY: u8 = 0x01;
 const STATUS_SUCCESS: u8 = 0x02;
 const STATUS_NO_RESPONSE: u8 = 0x04;
 
+const CMD_CLASS_DPI: u8 = 0x04;
+const CMD_SET_DPI_XY: u8 = 0x05;
+const CMD_GET_DPI_XY: u8 = 0x85;
+const DPI_STORAGE_VARSTORE: u8 = 0x01;
 const CMD_CLASS_POWER: u8 = 0x07;
 const CMD_GET_BATTERY: u8 = 0x80;
 const CMD_GET_CHARGING: u8 = 0x84;
@@ -137,12 +142,14 @@ impl BatteryProvider for RazerManager {
                 |e| matches!(e, RazerError::Io),
             );
             if let Some((percentage, is_charging)) = reading {
-                results.push(DeviceBattery::new(
+                let mut entry = DeviceBattery::new(
                     dev.id.clone(),
                     dev.name.clone(),
                     percentage,
                     is_charging,
-                ));
+                );
+                entry.dpi = read_dpi(&dev.hid, dev.tx_id).ok();
+                results.push(entry);
             }
             if !keep_alive {
                 dead_paths.push(path.clone());
@@ -159,6 +166,24 @@ impl BatteryProvider for RazerManager {
 
     fn device_count(&self) -> usize {
         self.devices.len()
+    }
+
+    fn set_dpi(&mut self, device_id: &str, dpi: u16) -> bool {
+        let clamped = dpi.clamp(MIN_DPI, MAX_DPI);
+        let Some(dev) = self.devices.values().find(|d| d.id.as_ref() == device_id) else {
+            return false;
+        };
+        let [hi, lo] = clamped.to_be_bytes();
+        // shortcut: VarStore(0x01) 단일 X/Y 쓰기만 수행; 스테이지 테이블 동기화가 필요한 모델은 추후 검증
+        send_razer_command_with_args(
+            &dev.hid,
+            dev.tx_id,
+            CMD_CLASS_DPI,
+            CMD_SET_DPI_XY,
+            0x07,
+            &[DPI_STORAGE_VARSTORE, hi, lo, hi, lo],
+        )
+        .is_ok()
     }
 }
 
@@ -214,6 +239,23 @@ fn read_charging_status(hid: &HidDevice, tx_id: u8) -> Result<bool, RazerError> 
     Ok(resp[9] == 0x01)
 }
 
+fn read_dpi(hid: &HidDevice, tx_id: u8) -> Result<u16, RazerError> {
+    let resp = send_razer_command_with_args(
+        hid,
+        tx_id,
+        CMD_CLASS_DPI,
+        CMD_GET_DPI_XY,
+        0x07,
+        &[DPI_STORAGE_VARSTORE],
+    )?;
+    parse_razer_dpi(&resp).ok_or(RazerError::Protocol)
+}
+
+fn parse_razer_dpi(report: &[u8; RAZER_REPORT_LEN]) -> Option<u16> {
+    let dpi = u16::from_be_bytes([report[9], report[10]]);
+    (MIN_DPI..=MAX_DPI).contains(&dpi).then_some(dpi)
+}
+
 fn send_razer_command(
     hid: &HidDevice,
     tx_id: u8,
@@ -221,7 +263,18 @@ fn send_razer_command(
     command_id: u8,
     data_size: u8,
 ) -> Result<[u8; RAZER_REPORT_LEN], RazerError> {
-    let req = build_report(tx_id, command_class, command_id, data_size);
+    send_razer_command_with_args(hid, tx_id, command_class, command_id, data_size, &[])
+}
+
+fn send_razer_command_with_args(
+    hid: &HidDevice,
+    tx_id: u8,
+    command_class: u8,
+    command_id: u8,
+    data_size: u8,
+    args: &[u8],
+) -> Result<[u8; RAZER_REPORT_LEN], RazerError> {
+    let req = build_report_with_args(tx_id, command_class, command_id, data_size, args);
     let mut send_buf = [0u8; HID_PACKET_LEN];
     send_buf[0] = 0x00;
     send_buf[1..].copy_from_slice(&req);
@@ -264,11 +317,22 @@ fn send_razer_command(
     Err(RazerError::Offline)
 }
 
+#[cfg(test)]
 fn build_report(
     tx_id: u8,
     command_class: u8,
     command_id: u8,
     data_size: u8,
+) -> [u8; RAZER_REPORT_LEN] {
+    build_report_with_args(tx_id, command_class, command_id, data_size, &[])
+}
+
+fn build_report_with_args(
+    tx_id: u8,
+    command_class: u8,
+    command_id: u8,
+    data_size: u8,
+    args: &[u8],
 ) -> [u8; RAZER_REPORT_LEN] {
     let mut report = [0u8; RAZER_REPORT_LEN];
     report[0] = STATUS_NEW_COMMAND;
@@ -276,6 +340,8 @@ fn build_report(
     report[5] = data_size;
     report[6] = command_class;
     report[7] = command_id;
+    let copy_len = args.len().min(80);
+    report[8..8 + copy_len].copy_from_slice(&args[..copy_len]);
     report[88] = calculate_crc(&report);
     report
 }
@@ -333,6 +399,29 @@ mod tests {
         assert!(is_razer_candidate_interface(RAZER_VID, 0xFF00, 0x0002, 2));
         assert!(!is_razer_candidate_interface(RAZER_VID, 0x0001, 0x0006, 1));
         assert!(!is_razer_candidate_interface(0x046D, 0xFF00, 0x0002, 0));
+    }
+
+    #[test]
+    fn builds_and_parses_razer_dpi_report() {
+        let [hi, lo] = 1600u16.to_be_bytes();
+        let req = build_report_with_args(
+            0x1F,
+            CMD_CLASS_DPI,
+            CMD_SET_DPI_XY,
+            0x07,
+            &[DPI_STORAGE_VARSTORE, hi, lo, hi, lo],
+        );
+        assert_eq!(req[6], CMD_CLASS_DPI);
+        assert_eq!(req[7], CMD_SET_DPI_XY);
+        assert_eq!(req[8], DPI_STORAGE_VARSTORE);
+        assert_eq!(req[88], calculate_crc(&req));
+
+        let mut resp = req;
+        resp[0] = STATUS_SUCCESS;
+        resp[7] = CMD_GET_DPI_XY;
+        resp[88] = calculate_crc(&resp);
+        assert!(validate_response(&resp, CMD_CLASS_DPI, CMD_GET_DPI_XY));
+        assert_eq!(parse_razer_dpi(&resp), Some(1600));
     }
 
     #[test]

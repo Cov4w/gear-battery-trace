@@ -23,6 +23,31 @@
 
 ---
 
+## 2026-12-28
+
+### 기능 확장 & 버그 수정 (유저 피드백 7종 반영)
+- **Windows 자동 실행 레지스트리 버그 수정** (`src/autostart.rs`):
+  - `HKCU\...\Run` 값 존재 여부만 보던 기존 방식에서 등록 실행 파일 경로 일치 여부와 Windows 10/11 `Explorer\StartupApproved\Run` 비활성 플래그(`0x03`/`0x07`)까지 함께 검증하도록 보강
+  - 활성화 시 현재 실행 경로로 갱신 및 `StartupApproved\Run` 비활성 기록 정리
+- **닫기(`×`) 시 트레이로 최소화 옵션 & 저메모리 설정 동기화** (`src/config.rs`, `src/tray.rs`, `src/ui.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - `설정 → 닫기(×) 시 트레이로 최소화` 토글 추가 (`close_to_tray=true/false`)
+  - `PopupApp`에서 1초 주기로 설정 변경을 재로드하고 `reload_and_save()`로 저장 시 데몬 설정 덮어쓰기 방지
+- **안티앨리어싱 배터리 트레이 아이콘 리디자인** (`src/tray.rs`):
+  - 4×4 슈퍼샘플링 기반 둥근 배터리 실루엣(본체·단자·3칸 게이지) 코드 렌더링으로 교체 (macOS 템플릿 알파 / Windows 컬러 유지)
+- **가로형 컴팩트 위젯 모드 전환 & 화면 가장자리 자석 스냅** (`src/gauge.rs`, `src/ui.rs`, `src/config.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - 기존 정사각형 도넛 카드 대비 약 1/3 면적의 가로형 컴팩트 행(`draw_compact_row`) 및 `설정 → 컴팩트 위젯 모드` 전환 토글 추가 (`confirm_quit` 최소 창 크기 보장)
+  - `Frame::winit_window()` 물리 좌표 기반 멀티 모니터·혼합 DPI 화면 가장자리 자석 스냅(`snap_to_monitor_edges`) 및 모니터 범위 검증 위치 복원(`window_pos`) 구현
+- **마우스 DPI 조회 & 수정** (`src/device.rs`, `src/logitech.rs`, `src/razer.rs`, `src/poller.rs`, `src/ui.rs`, `src/resident.rs`, `src/low_memory.rs`):
+  - Logitech HID++ 2.0 `0x2201`(Adjustable DPI) 및 Razer 90B `Class 0x04 / Cmd 0x85·0x05`(VarStore) 조회·쓰기 지원 (`100..=25600` 클램핑)
+  - `기기 관리...` 화면에 `DPI` 프리셋(`400`~`3200`) 및 직접 입력 UI 추가, 저메모리 모드 `SET_DPI` stdout IPC 연동
+
+### 리팩터링 & 테스트
+- `gauge.rs` 공용 색상·상태 헬퍼(`resolve_gauge_color`, `status_label`) 및 `ui.rs` `primary_button()` 추출
+- `cargo clippy --all-targets`: 경고 0개
+- `cargo test`: 44 passed / 0 failed (Windows `StartupApproved` 파싱, 자석 스냅, 컴팩트 크기, Logitech/Razer DPI 패킷 테스트 추가)
+
+---
+
 ## 2026-12-25
 
 ### 기능 확장 (Pulsar 무선 마우스 지원)

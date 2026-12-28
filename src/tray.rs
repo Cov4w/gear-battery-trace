@@ -17,6 +17,8 @@ const MENU_MANAGE_ID: &str = "manage";
 const MENU_LOW_MEMORY_ID: &str = "low_memory_mode";
 const MENU_AUTOSTART_ID: &str = "autostart";
 const MENU_FULL_NOTIFY_ID: &str = "notify_full_charge";
+const MENU_CLOSE_TO_TRAY_ID: &str = "close_to_tray";
+const MENU_COMPACT_UI_ID: &str = "compact_ui";
 const MENU_THRESHOLD_PREFIX: &str = "threshold:";
 const MENU_QUIT_ID: &str = "quit";
 
@@ -33,6 +35,8 @@ pub enum TrayAction {
     ToggleLowMemoryMode,
     ToggleAutoStart,
     ToggleFullChargeNotify,
+    ToggleCloseToTray,
+    ToggleCompactUi,
     SetLowBatteryThreshold(u8),
     Quit,
 }
@@ -51,6 +55,8 @@ pub struct AppTray {
     low_memory_item: CheckMenuItem,
     autostart_item: Option<CheckMenuItem>,
     full_notify_item: CheckMenuItem,
+    close_to_tray_item: CheckMenuItem,
+    compact_ui_item: CheckMenuItem,
     threshold_items: Vec<(u8, CheckMenuItem)>,
 }
 
@@ -113,6 +119,24 @@ impl AppTray {
             None,
         );
         let _ = settings_menu.append(&full_notify_item);
+
+        let close_to_tray_item = CheckMenuItem::with_id(
+            MENU_CLOSE_TO_TRAY_ID,
+            "닫기(×) 시 트레이로 최소화",
+            true,
+            config.close_to_tray,
+            None,
+        );
+        let _ = settings_menu.append(&close_to_tray_item);
+
+        let compact_ui_item = CheckMenuItem::with_id(
+            MENU_COMPACT_UI_ID,
+            "컴팩트 위젯 모드",
+            true,
+            config.compact_ui,
+            None,
+        );
+        let _ = settings_menu.append(&compact_ui_item);
 
         // 저전력 OS 알림 기준 서브메뉴
         let threshold_menu = Submenu::new("저전력 알림 기준", true);
@@ -180,6 +204,8 @@ impl AppTray {
             low_memory_item,
             autostart_item,
             full_notify_item,
+            close_to_tray_item,
+            compact_ui_item,
             threshold_items,
         })
     }
@@ -196,6 +222,14 @@ impl AppTray {
 
     pub fn set_full_notify_checked(&self, enabled: bool) {
         self.full_notify_item.set_checked(enabled);
+    }
+
+    pub fn set_close_to_tray_checked(&self, enabled: bool) {
+        self.close_to_tray_item.set_checked(enabled);
+    }
+
+    pub fn set_compact_ui_checked(&self, enabled: bool) {
+        self.compact_ui_item.set_checked(enabled);
     }
 
     pub fn set_threshold_checked(&self, threshold: u8) {
@@ -278,6 +312,8 @@ fn parse_menu_action(id: &str) -> Option<TrayAction> {
         MENU_LOW_MEMORY_ID => Some(TrayAction::ToggleLowMemoryMode),
         MENU_AUTOSTART_ID => Some(TrayAction::ToggleAutoStart),
         MENU_FULL_NOTIFY_ID => Some(TrayAction::ToggleFullChargeNotify),
+        MENU_CLOSE_TO_TRAY_ID => Some(TrayAction::ToggleCloseToTray),
+        MENU_COMPACT_UI_ID => Some(TrayAction::ToggleCompactUi),
         MENU_QUIT_ID => Some(TrayAction::Quit),
         _ => id
             .strip_prefix(MENU_THRESHOLD_PREFIX)?
@@ -358,14 +394,11 @@ fn threshold_label(pct: u8) -> String {
     }
 }
 
-/// 외부 이미지 파일 없이 코드로 32x32 도넛 모양 RGBA 트레이 아이콘 생성
+/// 외부 이미지 파일 없이 4x4 슈퍼샘플링(안티앨리어싱)으로 32x32 둥근 배터리 트레이 아이콘 생성
 fn create_tray_icon() -> Icon {
     const SIZE: u32 = 32;
+    const SAMPLES: u32 = 4;
     let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    let outer_r = 12.5_f32;
-    let inner_r = 7.5_f32;
 
     // macOS 템플릿 아이콘은 알파 채널만 사용, Windows는 민트 그린으로 렌더링
     #[cfg(target_os = "macos")]
@@ -373,20 +406,48 @@ fn create_tray_icon() -> Icon {
     #[cfg(not(target_os = "macos"))]
     let (r, g, b) = (82u8, 214u8, 129u8);
 
+    // 둥근 사각형 SDF (중심 cx, cy, 반폭 hx, 반높이 hy, 코너 반경 cr)
+    let rounded_rect_inside = |px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, cr: f32| {
+        let qx = (px - cx).abs() - (hx - cr);
+        let qy = (py - cy).abs() - (hy - cr);
+        let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - cr;
+        dist <= 0.0
+    };
+
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
+            let mut hits = 0u32;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let px = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
+                    let py = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
 
-            // 아래쪽 90도를 비운 오픈형 도넛 (gauge.rs와 통일된 디자인)
-            let is_bottom_gap = dy > 0.0 && dx.abs() < dy;
-            if dist >= inner_r && dist <= outer_r && !is_bottom_gap {
+                    // 1. 배터리 외곽 테두리 (x: 3..26, y: 8..24, 두께 2.2px)
+                    let outer_body = rounded_rect_inside(px, py, 14.5, 16.0, 11.5, 7.8, 3.2);
+                    let inner_hole = rounded_rect_inside(px, py, 14.5, 16.0, 9.2, 5.5, 1.6);
+                    let border = outer_body && !inner_hole;
+
+                    // 2. 우측 양극(+) 단자 (x: 26.5..29.5, y: 12.2..19.8)
+                    let terminal = rounded_rect_inside(px, py, 28.0, 16.0, 1.6, 3.6, 1.1);
+
+                    // 3. 내부 충전 게이지 3칸 (좌·중·우)
+                    let bar1 = rounded_rect_inside(px, py, 9.4, 16.0, 2.0, 3.8, 0.9);
+                    let bar2 = rounded_rect_inside(px, py, 14.5, 16.0, 2.0, 3.8, 0.9);
+                    let bar3 = rounded_rect_inside(px, py, 19.6, 16.0, 2.0, 3.8, 0.9);
+
+                    if border || terminal || bar1 || bar2 || bar3 {
+                        hits += 1;
+                    }
+                }
+            }
+
+            if hits > 0 {
+                let alpha = ((hits * 255) / (SAMPLES * SAMPLES)) as u8;
                 let idx = ((y * SIZE + x) * 4) as usize;
                 rgba[idx] = r;
                 rgba[idx + 1] = g;
                 rgba[idx + 2] = b;
-                rgba[idx + 3] = 255;
+                rgba[idx + 3] = alpha;
             }
         }
     }
@@ -399,13 +460,7 @@ mod tests {
     use super::*;
 
     fn sample_device(name: &str, percentage: u8, is_charging: bool) -> DeviceBattery {
-        DeviceBattery {
-            id: Arc::from(name),
-            name: Arc::from(name),
-            percentage,
-            is_charging,
-            estimated_remaining_mins: None,
-        }
+        DeviceBattery::new(Arc::from(name), Arc::from(name), percentage, is_charging)
     }
 
     #[test]
@@ -428,6 +483,14 @@ mod tests {
         assert_eq!(
             parse_menu_action("notify_full_charge"),
             Some(TrayAction::ToggleFullChargeNotify)
+        );
+        assert_eq!(
+            parse_menu_action("close_to_tray"),
+            Some(TrayAction::ToggleCloseToTray)
+        );
+        assert_eq!(
+            parse_menu_action("compact_ui"),
+            Some(TrayAction::ToggleCompactUi)
         );
         assert_eq!(parse_menu_action("quit"), Some(TrayAction::Quit));
         assert_eq!(

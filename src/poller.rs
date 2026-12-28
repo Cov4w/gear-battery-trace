@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::config::reset_threshold_for;
 use crate::device::{
-    BatteryProvider, DeviceBattery, DischargeEstimator, ESTIMATOR_STALE_AGE, open_hid_api,
+    BatteryProvider, DeviceBattery, DischargeEstimator, DpiCommand, ESTIMATOR_STALE_AGE,
+    open_hid_api,
 };
 use crate::logitech::LogitechManager;
 use crate::notifier::LowBatteryNotifier;
@@ -29,6 +30,7 @@ pub struct PollerConfig {
     pub notify_full_charge: Arc<AtomicBool>,
     pub tracked_system: Arc<Mutex<Vec<String>>>,
     pub device_aliases: Arc<Mutex<HashMap<String, String>>>,
+    pub dpi_commands: Arc<Mutex<Vec<DpiCommand>>>,
 }
 
 /// HID 기기 유무에 따라 재스캔 간격을 제어하는 스케줄러
@@ -115,6 +117,20 @@ pub fn spawn_hid_poller(
             let now = Instant::now();
             notifier.set_threshold(cfg.threshold.load(Ordering::Relaxed));
             notifier.set_notify_full_charge(cfg.notify_full_charge.load(Ordering::Relaxed));
+
+            // 대기 중인 마우스 DPI 변경 명령을 엄격한 device_id 기준으로 적용
+            let pending_dpi: Vec<DpiCommand> = cfg
+                .dpi_commands
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default();
+            for cmd in pending_dpi {
+                for provider in &mut hid_providers {
+                    if provider.set_dpi(&cmd.device_id, cmd.dpi) {
+                        break;
+                    }
+                }
+            }
 
             let hid_count_before: usize = hid_providers.iter().map(|p| p.device_count()).sum();
             if rescan.should_scan(now, hid_count_before) {

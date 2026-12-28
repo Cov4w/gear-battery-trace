@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, Weak};
 use eframe::egui;
 
 use crate::config::{AppConfig, filter_visible_devices};
-use crate::device::DeviceBattery;
+use crate::device::{DeviceBattery, DpiCommand};
 use crate::poller::{PollerConfig, spawn_hid_poller};
 use crate::system_bt::discover_devices;
 use crate::tray::{AppTray, TrayAction};
 use crate::ui::{
-    CardRenderContext, CardViewState, WindowAction, card_clear_color, card_native_options,
-    compute_window_size,
+    CardRenderContext, CardViewState, WindowAction, WindowSnapState, card_clear_color,
+    card_native_options, compute_window_size_for, sync_window_snap,
 };
 
 struct SharedBatteries {
@@ -25,6 +25,8 @@ struct PendingTrayUpdates {
     threshold: Option<u8>,
     autostart: Option<bool>,
     full_notify: Option<bool>,
+    close_to_tray: Option<bool>,
+    compact_ui: Option<bool>,
     open_discovery: bool,
     open_colors: bool,
     open_manage: bool,
@@ -36,16 +38,21 @@ struct ResidentApp {
     device_colors: HashMap<String, [u8; 3]>,
     device_aliases: HashMap<String, String>,
     hidden_devices: Vec<String>,
+    close_to_tray: bool,
+    compact_ui: bool,
+    window_pos: Option<(i32, i32)>,
     shared: Arc<Mutex<SharedBatteries>>,
     seen_version: u64,
     tray: AppTray,
     config_state: Arc<Mutex<AppConfig>>,
     tracked_system: Arc<Mutex<Vec<String>>>,
     shared_aliases: Arc<Mutex<HashMap<String, String>>>,
+    dpi_commands: Arc<Mutex<Vec<DpiCommand>>>,
     visible: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
     pending_tray: Arc<Mutex<PendingTrayUpdates>>,
     view: CardViewState,
+    snap: WindowSnapState,
 }
 
 impl ResidentApp {
@@ -91,6 +98,14 @@ impl ResidentApp {
         if let Some(enabled) = updates.full_notify {
             self.tray.set_full_notify_checked(enabled);
         }
+        if let Some(enabled) = updates.close_to_tray {
+            self.close_to_tray = enabled;
+            self.tray.set_close_to_tray_checked(enabled);
+        }
+        if let Some(enabled) = updates.compact_ui {
+            self.compact_ui = enabled;
+            self.tray.set_compact_ui_checked(enabled);
+        }
         if updates.open_discovery {
             let tracked = self
                 .tracked_system
@@ -114,11 +129,18 @@ impl eframe::App for ResidentApp {
         card_clear_color()
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if ui.input(|i| i.viewport().close_requested()) && !self.quitting.load(Ordering::Relaxed) {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_tray(ui.ctx());
+        }
+
+        if let Some(pos) = sync_window_snap(ui, frame, &mut self.snap, self.window_pos) {
+            self.window_pos = Some(pos);
+            if let Ok(mut cfg) = self.config_state.lock() {
+                cfg.set_window_pos(Some(pos));
+            }
         }
 
         if self.view.handle_escape(ui) {
@@ -145,7 +167,8 @@ impl eframe::App for ResidentApp {
         }
 
         let visible_count = filter_visible_devices(&self.devices, &self.hidden_devices).len();
-        self.view.sync_window_size(ui.ctx(), visible_count);
+        self.view
+            .sync_window_size(ui.ctx(), visible_count, self.compact_ui);
 
         let render_ctx = CardRenderContext {
             devices: &self.devices,
@@ -153,6 +176,8 @@ impl eframe::App for ResidentApp {
             device_colors: &self.device_colors,
             device_aliases: &self.device_aliases,
             hidden_devices: &self.hidden_devices,
+            compact_ui: self.compact_ui,
+            close_to_tray: self.close_to_tray,
         };
 
         match self.view.render(ui, &render_ctx) {
@@ -210,6 +235,11 @@ impl eframe::App for ResidentApp {
                 }
                 self.refresh_tray();
             }
+            WindowAction::SetDeviceDpi { device_id, dpi } => {
+                if let Ok(mut q) = self.dpi_commands.lock() {
+                    q.push(DpiCommand { device_id, dpi });
+                }
+            }
             WindowAction::None => {}
         }
     }
@@ -224,7 +254,7 @@ fn show_and_focus_window(ctx: &egui::Context, visible: &AtomicBool) {
 
 /// 상주 모드 (단일 프로세스 eframe + 트레이)
 pub fn run(initial_config: AppConfig) -> eframe::Result {
-    let initial_size = compute_window_size(1);
+    let initial_size = compute_window_size_for(1, initial_config.compact_ui);
     let options = card_native_options(initial_size, false, true);
 
     eframe::run_native(
@@ -240,6 +270,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
             let tracked_system =
                 Arc::new(Mutex::new(initial_config.tracked_system_devices.clone()));
             let shared_aliases = Arc::new(Mutex::new(initial_config.device_aliases.clone()));
+            let dpi_commands = Arc::new(Mutex::new(Vec::new()));
             let visible = Arc::new(AtomicBool::new(false));
             let quitting = Arc::new(AtomicBool::new(false));
             let config_state = Arc::new(Mutex::new(initial_config.clone()));
@@ -254,6 +285,7 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                     notify_full_charge: Arc::clone(&notify_full_charge),
                     tracked_system: Arc::clone(&tracked_system),
                     device_aliases: Arc::clone(&shared_aliases),
+                    dpi_commands: Arc::clone(&dpi_commands),
                 },
                 move || poller_weak_check.strong_count() > 0,
                 move |devices| {
@@ -324,6 +356,24 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                     }
                     cb_ctx.request_repaint();
                 }
+                TrayAction::ToggleCloseToTray => {
+                    if let Ok(mut cfg) = cb_config.lock() {
+                        let enabled = cfg.toggle_close_to_tray();
+                        if let Ok(mut p) = cb_pending.lock() {
+                            p.close_to_tray = Some(enabled);
+                        }
+                    }
+                    cb_ctx.request_repaint();
+                }
+                TrayAction::ToggleCompactUi => {
+                    if let Ok(mut cfg) = cb_config.lock() {
+                        let enabled = cfg.toggle_compact_ui();
+                        if let Ok(mut p) = cb_pending.lock() {
+                            p.compact_ui = Some(enabled);
+                        }
+                    }
+                    cb_ctx.request_repaint();
+                }
                 TrayAction::ToggleLowMemoryMode => {
                     if let Ok(mut cfg) = cb_config.lock() {
                         cfg.toggle_low_memory_mode();
@@ -352,16 +402,21 @@ pub fn run(initial_config: AppConfig) -> eframe::Result {
                 device_colors: initial_config.device_colors,
                 device_aliases: initial_config.device_aliases,
                 hidden_devices: initial_config.hidden_devices,
+                close_to_tray: initial_config.close_to_tray,
+                compact_ui: initial_config.compact_ui,
+                window_pos: initial_config.window_pos,
                 shared,
                 seen_version: 0,
                 tray,
                 config_state,
                 tracked_system,
                 shared_aliases,
+                dpi_commands,
                 visible,
                 quitting,
                 pending_tray,
                 view: CardViewState::new(initial_size),
+                snap: WindowSnapState::default(),
             }))
         }),
     )
